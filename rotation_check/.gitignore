@@ -1,12 +1,8 @@
 __pycache__/
 captures/
-*.pt
 *.csv
-# 우리 로봇·카메라에서 잰 값 (장비마다 다르다)
+# 실행할 때마다 새로 만들어지는 결과
 vision/target.json
-vision/objects.csv
-robot/*.json
-!robot/robot_template.json
+robot/base_target.json
+robot/eye_in_hand_*.json
 robot/handeye/
-motion/place.json
-main/calib_board.json

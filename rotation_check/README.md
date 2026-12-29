@@ -28,32 +28,49 @@
 
 ## 설치
 
-Python 3.11, Windows에서 확인했다.
+Python 3.11, Windows에서 확인했다. 검출 모델(`vision/model.pt`, 176 MB)은 Git LFS로 올렸으므로 [Git LFS](https://git-lfs.com)가 있어야 받아진다.
 
 ```
+git lfs install
+git clone https://github.com/ohjeongwoo02/part_alignment.git
+cd part_alignment/rotation_check
 pip install -r requirements.txt
 ```
 
-## 저장소에 없는 파일
+`vision/model.pt`가 1 KB 정도로 작으면 모델이 아니라 주소만 받아진 것이다. 저장소 폴더에서 `git lfs pull`을 실행한다.
 
-장비마다 값이 다르거나 용량이 커서 올리지 않았다. 팀에서 따로 받아 넣거나 새로 만든다.
+## 설정 파일
 
-| 파일 | 만드는 방법 |
-|---|---|
-| `vision/model.pt` | 물체 검출 모델 (176 MB, GitHub 한도 100 MB 초과). 따로 받는다 |
-| `robot/robot.json` | `robot_template.json`을 복사해 로봇 IP, 작업 범위, 그리퍼 길이를 채운다 |
-| `robot/intrinsics.json` | robot에서 `python 1_save_intrinsics.py` |
-| `robot/eye_in_hand.json` | robot에서 `python 0_handeye.py real` |
-| `vision/captures/floor_depth.tiff` | 작업대를 비우고 vision에서 `python 1_capture_scene.py new` |
-| `robot/T_base_cam.json` | 로봇을 촬영 자세에 두고 robot에서 `python 1_save_home.py real` |
-| `motion/place.json` | motion에서 `python 1_save_place.py class` |
-| `robot/offset.json` | 위치 보정값. 없으면 보정 없이 움직인다 |
+모두 저장소에 들어 있다. **우리 로봇과 카메라에서 잰 값이므로 다른 장비에 그대로 쓰면 안 된다.** 로봇, 카메라, 그리퍼, 작업대 위치가 바뀌면 아래 방법으로 다시 만든다.
+
+| 파일 | 내용 | 다시 만드는 방법 |
+|---|---|---|
+| `vision/model.pt` | 물체 검출 모델 (cup, doll, eraser) | 다시 학습한다 (학습 코드는 이 저장소에 없다) |
+| `robot/robot.json` | 로봇 IP, 작업 범위, 속도, 촬영 자세, 그리퍼 길이 | IP와 그리퍼 길이는 직접 고치고, 나머지는 `robot`에서 `python 1_save_home.py real` |
+| `robot/intrinsics.json` | 카메라 내부값 | `robot`에서 `python 1_save_intrinsics.py` |
+| `robot/eye_in_hand.json` | 손목 카메라가 달린 위치 | `robot`에서 `python 0_handeye.py real` |
+| `robot/T_base_cam.json` | 촬영 자세에서 카메라의 위치 | `robot`에서 `python 1_save_home.py real` |
+| `robot/offset.json` | 위치 보정값 | 평균 위치 오차를 재서 직접 고친다 |
+| `motion/place.json` | 물체별 놓을 자리 | `motion`에서 `python 1_save_place.py class` |
+| `main/pick_settings.json` | 집는 깊이, 손목 회전 범위 | 직접 고친다 |
+| `main/calib_board.json` | 카메라 보정판 크기 | 직접 고친다 |
+
+`1_save_home.py real`을 실행하면 `offset.json`이 지워지므로, 실행한 뒤 보정값을 다시 재야 한다.
+
+### 처음 한 번 직접 찍어야 하는 사진
+
+빈 작업대 사진(`vision/captures/floor_depth.tiff`)은 저장소에 없다. 로봇을 촬영 자세에 두고 작업대를 비운 뒤 찍는다. 이 사진이 없으면 각도 확인을 시작하지 않는다.
+
+```
+cd vision
+python 1_capture_scene.py new
+```
 
 ## 실행
 
 ```
 cd main
-python readiness.py real              # 필요한 파일이 다 있는지 점검 (로봇은 움직이지 않는다)
+python readiness.py real              # 파일과 설정값 점검 (로봇은 움직이지 않는다)
 python rotation_check_app.py real
 ```
 
