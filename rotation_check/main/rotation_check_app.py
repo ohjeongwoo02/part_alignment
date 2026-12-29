@@ -4,13 +4,14 @@
       python rotation_check_app.py real       실제 장비 모드 (카메라, HCR-3A, 그리퍼. 조가 스스로 실행한다)
       python rotation_check_app.py real nooffset   robot 보정(offset.json)이 있어도 빼고 간다. offset.json이 없으면 nooffset 없이도 보정 없이 가고, 준비 점검 M7이 경고로 알린다
       --port 8765                다른 포트로 연다
-      --no-browser               브라우저를 자동으로 열지 않는다
+      --no-browser               브라우저를 자동으로 열지 않는다(기본은 「여러 부품 정렬」 화면만 연다)
 - 이 컴퓨터(127.0.0.1)에서만 열린다. 화면은 app/ 폴더, API는 /api/ 아래다
-- 로봇은 화면의 「동작」(경로 검사 통과 + 비상정지 확인 + 확인 번호)과 「촬영 대기 자세로 보내기」에서만 움직인다
+- 로봇은 화면의 「동작」(경로 검사 통과 + 비상정지 확인 + 확인 번호)과 「촬영 대기 자세로 보내기」, 여러 부품 정렬의 「정렬 시작」에서만 움직인다
 - 한 번에 한 요청만 실행한다. 실행 중 다른 요청은 「실행 중」으로 거절한다
 - 놓을 곳은 클래스마다 motion/place.json의 한 자리다. 앱은 그 파일을 고치지 않는다
 - 「시간 측정」(실제 장비 모드)은 지우개로 두 알고리즘의 단계별 시간과 놓은 각도를 재 bench_log.csv에 더한다. demo_log.csv에는 넣지 않는다
 - 「각도 확인」(/angle.html, 실제 장비 모드)은 지우개를 원하는 각도로 놓고 바로 위에서 찍어 각도 오차를 angle_log.csv에 더한다
+- 「여러 부품 정렬」(/tray.html)은 사진 한 장에서 부품마다 특이점의 각도를 재어 정한 각도로 돌려 놓고, 못 잰 부품은 수직 위에서 다시 찍는다. 연습 모드에서는 가상 부품을 쓴다
 - 실제 장비 모드는 「동작」 한 번마다 demo_log.csv에 한 줄을 더한다(실습 3 시연 기록). 연습 모드는 demo_log.csv를 건드리지 않는다
 """
 
@@ -39,6 +40,7 @@ import angle_check
 import grasp_view
 import pick_engine
 import readiness
+import tray_run
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent  # rotation_check 폴더
@@ -190,6 +192,7 @@ class App:
         self.angle: dict = {}  # 각도 확인 한 회: {token, want_deg, before_deg}
         self.angle_new = False  # 다음 회부터 새 묶음으로 센다
         self.bench: dict = {}  # 시간 측정 한 회: {token, algo, want_deg, seconds}. token이 「동작」의 확인 번호와 같을 때만 쓴다
+        self.tray = tray_run.Tray(self)  # 여러 부품 정렬
         self.queue: list[dict] = []  # 「전체 계획」의 순서표. 물체마다 {class, name, count, state, reason, slot, expected_s, dir, seconds}
 
     # ---------- 경로·파일 ----------
@@ -629,6 +632,10 @@ class App:
         self.angle_new = False
         return row
 
+    def tray_run(self, body: dict) -> dict:
+        _confirmed(body)
+        return self.tray.run(body)
+
     # ---------- 동작 ----------
 
     def execute(self, body: dict) -> dict:
@@ -824,18 +831,21 @@ class App:
     def image_path(self, name: str) -> Path | None:
         sample = "" if self.real else "sample"
         folder = self.root / "vision" / "captures" / sample
-        files = {"target": folder / "target.png", "scene": folder / "scene_color.png", "mask": folder / "target_mask.png", "look": self.root / "main" / "captures" / "look.png"}
+        files = {"target": folder / "target.png", "scene": folder / "scene_color.png", "mask": folder / "target_mask.png", "look": self.root / "main" / "captures" / "look.png", "tray": self.root / "main" / "captures" / "tray.png", "tray_map": self.root / "main" / "captures" / "tray_map.png", "tray_after": self.root / "main" / "captures" / "tray_after.png"}
         return files.get(name)
 
 
 GET_ROUTES = {
     "/api/state": App.state, "/api/readiness": App.check, "/api/places": App.places, "/api/angle": App.angle_state,
-    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot,
+    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot, "/api/tray": lambda app, body: app.tray.state(body), "/api/tray/cloud": lambda app, body: app.tray.cloud(body),
 }
 POST_ROUTES = {
     "/api/prepare": App.prepare, "/api/prepare_all": App.prepare_all, "/api/plan/next": App.plan_next, "/api/prepare_bench": App.prepare_bench, "/api/angle/prepare": App.angle_prepare, "/api/angle/reset": App.angle_reset, "/api/placed": App.check_placed, "/api/execute": App.execute, "/api/home/go": App.go_home,
     "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
     "/api/test/gripper": App.test_gripper,
+    "/api/tray/shoot": lambda app, body: app.tray.shoot(body), "/api/tray/pick": lambda app, body: app.tray.pick(body), "/api/tray/save": lambda app, body: app.tray.save(body),
+    "/api/tray/load": lambda app, body: app.tray.load(body), "/api/tray/place": lambda app, body: app.tray.set_place(body), "/api/tray/here": lambda app, body: app.tray.here(body), "/api/tray/clear": lambda app, body: app.tray.clear_slots(body),
+    "/api/tray/plan": lambda app, body: app.tray.plan(body), "/api/tray/run": App.tray_run,
 }
 
 
@@ -976,7 +986,7 @@ def main() -> None:
     url = f"http://{HOST}:{server.server_address[1]}/"
     print(f"시연 앱 — {'실제 장비' if real else '연습'} 모드{', robot 보정 없음(nooffset)' if nooffset else ''}: {url}  (끝내려면 이 창에서 Ctrl+C)")
     if "--no-browser" not in args:
-        webbrowser.open(url)
+        webbrowser.open(url + "tray.html")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
