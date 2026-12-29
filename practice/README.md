@@ -5,7 +5,7 @@
 
 ## 지금 쓰는 것: `pick_align.py`
 
-찍기 → 각도 재기 → 틀어지지 않는 각도로 집기 → 옮기면서 돌리기 → 벨트에 놓기. 놓은 뒤 확인과 기록은 아직 없다.
+찍기 → 각도 재기 → 틀어지지 않는 각도로 집기 → 옮기면서 돌리기 → 벨트에 놓기.
 
 ```bash
 python pick_align.py hub          # 연습. hub 대신 motor, stator, eraser
