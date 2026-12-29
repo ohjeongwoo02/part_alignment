@@ -116,3 +116,5 @@ python pick_align.py auto real check
 `team-robot-lab/project/practice`에서 실행한다. 로봇, 그리퍼, 카메라 파일은 `team-robot-lab/code`의 D3, D5, D6, D8을 불러 쓰므로 **이 폴더만으로는 실행되지 않는다.**
 
 `align.py`, `line_up.py`, `align_db.py`, `settings.json`은 전에 만든 것이다. 배선 순서와 그리퍼 길이, 보정값이 반영되지 않았으니 **실제 로봇에서 실행하지 않는다.**
+
+
