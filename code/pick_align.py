@@ -9,6 +9,7 @@
                                         2°보다 틀어졌으면 다시 집어 맞춘다. 두 번까지
       over                              집지 않는다. 그리퍼 가운데를 부품 가운데 위 2 cm에 세워 얼마나 벗어나는지 눈으로 본다
       twice                             네모난 부품은 적지 않아도 이렇게 한다. 제자리에서 한 번 물었다 놓고 다시 찍은 뒤 집는다. 물면서 돌아간 각도까지 넣어 돌리므로 더 정확하고, 30초쯤 더 걸린다
+      feature=이름                      auto와 함께 쓴다. tray 앱에서 등록한 특이점(tray/main/parts/이름.json)으로 각도를 재고, 등록할 때 그 특이점이 향하던 각도로 놓는다
       python pick_align.py stator real center
                                         가운데 맞추기. 둥근 부품을 제자리에서 물었다 놓으면 부품이 그리퍼 가운데로 온다. 다섯 자리에서 찍어 grip_fix.json을 고친다. 모든 부품에 쓴다
 못 집어도 모르고 끝까지 움직이니 사람이 보고 있어야 한다.
@@ -40,6 +41,9 @@ for day in ("D3", "D5", "D6", "D8"):
 robot_io = importlib.import_module("robot_io")      # 이동과 안전 검사는 D6 파일을 그대로 쓴다
 robot_view = importlib.import_module("robot_view")  # 관절값으로 팔 자세를 계산하는 D3 로봇 모델
 gripper_io = importlib.import_module("gripper_io")  # 여닫기는 D8 파일을 그대로 쓴다
+TRAY = HERE / "tray"  # 특이점을 등록하고 재는 앱
+sys.path.append(str(TRAY / "main"))
+import tray_angle  # noqa: E402
 
 # ---------- 바꿔 쓰는 값 ----------
 TARGET_DEG = {"hub": 0, "motor": 0, "stator": 0, "eraser": 0}  # 놓을 때 방향. 0이면 로봇 베이스 +X
@@ -100,7 +104,41 @@ def look(eye: Eye, name: str, depth: np.ndarray, offset: tuple[float, float], re
         raise Stop("벨트에 놓을 자리가 비어 있지 않습니다. 치우고 다시 하세요.")
     if len(things) != 1:
         raise Stop(f"물건이 {len(things)}개 보입니다. 공급 자리에 부품 하나만 두세요.")
-    return look_auto(eye, things[0], refs) if refs else {**measure(name, things[0]), "thing": things[0]}
+    return by_feature(eye, depth, look_auto(eye, things[0], refs)) if refs else {**measure(name, things[0]), "thing": things[0]}
+
+
+FEATURE: dict = {}  # feature=이름으로 고른 등록. 비어 있으면 refs로 잰 각도를 쓴다
+
+
+def load_feature(name: str) -> dict:
+    """tray 앱에서 등록한 특이점. 등록한 각도는 사진 좌표 기준이라 두 폴더의 카메라 보정이 같아야 한다."""
+    path = TRAY / "main" / "parts" / f"{name}.json"
+    if not path.exists():
+        raise SystemExit(f"등록한 특이점 {name}이 없습니다. tray/main에서 python tray_app.py real을 실행해 먼저 등록하세요.")
+    ours, theirs = (json.loads((folder / "T_base_cam.json").read_text(encoding="utf-8"))["T_base_cam"] for folder in (CODE / "D6", TRAY / "robot"))
+    if not np.allclose(ours, theirs):
+        raise SystemExit("code/D6와 tray/robot의 T_base_cam.json이 다릅니다. 같은 파일로 맞춘 뒤 특이점을 다시 등록하세요.")
+    return {**tray_angle.load_feature(path), "t": np.array(ours, float)}
+
+
+def by_feature(eye: Eye, depth: np.ndarray, part: dict) -> dict:
+    """등록한 특이점으로 다시 잰 각도를 넣고, 목표를 등록할 때의 각도로 바꾼다. FEATURE가 비어 있으면 그대로다."""
+    if not FEATURE:
+        return part
+    name, back = part["name"], eye.t @ np.linalg.inv(FEATURE["t"])  # 사진 좌표 → 로봇 좌표(grip_fix.json)
+    if FEATURE["period"] != PARTS[name][1]:
+        raise Stop(f"등록한 특이점은 {FEATURE['period']:.0f}°마다 같은 모양인데 {PARTS[name][0]}은 {PARTS[name][1]:.0f}°입니다. 다른 부품을 등록했거나 등록이 오래된 것입니다. 다시 등록하세요.")
+    found = tray_angle.find_parts(np.nan_to_num(depth).astype(np.float32), eye.k, FEATURE["t"])["parts"]
+    at = lambda q: (back @ [*q["mid"], 0.0, 1.0])[:2]
+    near = min(found, key=lambda q: math.dist(at(q), (part["x"], part["y"])), default=None)
+    if near is None or math.dist(at(near), (part["x"], part["y"])) > 25:
+        raise Stop("특이점으로 잴 부품을 찾지 못했습니다.")
+    got = tray_angle.measure(FEATURE, near)
+    if got["deg"] is None:
+        raise Stop(f"특이점으로 재지 못했습니다. {got['why']}")
+    turn = math.degrees(math.atan2(back[1, 0], back[0, 0]))  # 사진 각도에 더하면 로봇 각도
+    TARGET_DEG[name] = round(turn_deg(0.0, FEATURE["dir"] + turn, PARTS[name][1]), 2)
+    return {**part, "deg": round(turn_deg(0.0, got["deg"] + turn, PARTS[name][1]), 2)}
 
 
 def look_auto(eye: Eye, thing: dict, refs: dict) -> dict:
@@ -397,7 +435,7 @@ def check_placed(eye: Eye, name: str, depth: np.ndarray, offset: tuple[float, fl
         near = [t for t in eye.find(depth) if math.dist((t["x"], t["y"]), spot) < 50]
         if len(near) != 1:
             return {"why": "놓을 자리에서 부품을 찾지 못함"}
-        part = look_auto(eye, near[0], refs) if refs else measure(name, near[0])
+        part = by_feature(eye, depth, look_auto(eye, near[0], refs)) if refs else measure(name, near[0])
         if part["name"] != name:
             return {"why": f"놓은 뒤에는 {part['name']}(으)로 보임"}
     except (CannotMeasure, Stop) as e:
@@ -502,10 +540,16 @@ def main() -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     args = sys.argv[1:]
+    feature = next((a[8:] for a in args if a.startswith("feature=")), "")
+    args = [a for a in args if not a.startswith("feature=")]
     real, names = "real" in args, [a for a in args if a in PARTS]
     auto = "auto" in args
     if len(names) + auto != 1 and not (auto and not real and len(names) == 1) or any(a not in (*PARTS, "auto", "real", "check", "twice", "over", "center") and not a.startswith("deg=") for a in args):
         raise SystemExit(__doc__)
+    if feature:
+        if not auto:
+            raise SystemExit("feature는 auto와 함께 씁니다: python pick_align.py auto real check feature=이름")
+        FEATURE.update(load_feature(feature))
     refs = anypart.load_refs() if auto else None
     if auto and not refs:
         raise SystemExit("refs 폴더에 부품이 없습니다. new_part.py로 먼저 등록하세요.")

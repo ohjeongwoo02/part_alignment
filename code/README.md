@@ -26,10 +26,40 @@ python pick_align.py auto real check
 | `python pick_align.py auto real check` | 실제 로봇. 부품 이름을 적지 않아도 알아보고, 놓은 뒤 오차를 잰다 |
 | `python pick_align.py auto real over` | 집지 않고 부품 2 cm 위에 선다. 그리퍼 가운데가 맞는지 눈으로 볼 때 |
 | `python pick_align.py stator real center` | 그리퍼 가운데 맞추기. 아래 「보정」 |
+| `python pick_align.py auto real check feature=이름` | 위와 같고, 각도는 `tray` 앱에서 등록한 특이점으로 잰다. 등록할 때의 각도로 놓는다 |
 | `python go_home.py real` | 위로 곧게 올린 뒤 홈 자세로 보낸다 |
 | `python new_part.py 이름 파지번호` | 새 부품을 사진 한 장으로 등록한다 |
 
 `check` 뒤에 `twice`를 붙이면 둥근 부품도 한 번 물었다 놓고 다시 찍는다.
+
+## 특이점을 골라서 정렬하기 (`tray/`)
+
+사진에서 기준이 될 면(홈, 단자대 등)을 직접 눌러 등록하고, 등록할 때 그 면이 향하던 각도로 놓는 화면 앱이다. 필요한 파일이 `tray/` 안에 모두 있어 `team-robot-lab` 없이도 켜진다. 위치 보정은 이 폴더의 `grip_fix.json`을 함께 쓴다.
+
+```bash
+pip install numpy opencv-python
+cd tray/main
+python tray_app.py          # 연습. 가상 부품으로 화면을 익힌다
+python tray_app.py real     # 실제 장비. Mech-Eye SDK(mecheye)가 있어야 한다
+```
+
+1. 부품을 놓고 싶은 방향으로 두고 「한 장 찍고 재기」를 누른 뒤, 기준이 될 면을 누른다. 이름을 붙여 저장한다(`tray/main/parts/`).
+2. 부품을 돌려 놓고 다시 「한 장 찍고 재기」를 누른다. 면은 다시 누르지 않는다.
+3. 사진의 흰 점선 안에서 놓을 자리를 눌러 저장한다. 「집는 설정」에서 파지 번호를 고른다(고정자 5, 올덤 6, 스텝모터 7).
+4. 「정렬 시작」을 누른다. **승낙하면 로봇이 움직인다. 비상정지 옆에 사람이 있어야 한다.** 다 놓으면 다시 찍어 각도 차이를 보여 준다.
+
+- 화면의 각도는 붙여 둔 각도기 용지처럼 사진 오른쪽이 0°다. `pick_align.py`의 각도는 로봇 +X가 0°라 숫자가 다르다.
+- 결과는 `tray_angles.csv`, 단계별 시간은 `tray_times.csv`에 쌓인다. 등록 파일과 결과는 저장소에 올라가지 않는다.
+- 등록한 특이점은 `pick_align.py`에서도 `feature=이름`으로 쓴다. `code/D6`와 `tray/robot`의 `T_base_cam.json`이 같아야 한다.
+- 놓은 뒤 자동 확인과 `feature`는 연습으로만 시험했다. 각도 계산은 실제 사진 3장에서 `anypart.py`와 0.4° 안으로 같았다(2026-12-29).
+
+| 파일 | 하는 일 |
+|---|---|
+| `tray/main/tray_angle.py` | 특이점 등록과 각도 계산 |
+| `tray/main/tray_run.py` | 집어서 돌려 놓는 경로, 로봇 이동, 놓은 뒤 확인 |
+| `tray/main/tray_app.py`, `app/` | 서버와 화면 |
+| `tray/main/compare_angle.py` | 각도 재는 방법 7가지 비교, 높이 지도 계산 |
+| `tray/robot/`, `gripper/`, `motion/`, `common/`, `vision/` | 로봇, 그리퍼, 촬영 파일(전에는 `rotation_check/`에 있었다) |
 
 ## 부품
 
@@ -113,7 +143,7 @@ python pick_align.py auto real check
 | `sim.py` | 연습용 가짜 작업대 |
 | `vision.py` | 원 맞추기 같은 계산. 다른 파일이 불러 쓴다 |
 
-`team-robot-lab/project/practice`에서 실행한다. 로봇, 그리퍼, 카메라 파일은 `team-robot-lab/code`의 D3, D5, D6, D8을 불러 쓰므로 **이 폴더만으로는 실행되지 않는다.**
+`team-robot-lab/project/practice`에서 실행한다. 로봇, 그리퍼, 카메라 파일은 `team-robot-lab/code`의 D3, D5, D6, D8을 불러 쓰므로 **`tray/`를 빼고는 이 폴더만으로 실행되지 않는다.**
 
 `align.py`, `line_up.py`, `align_db.py`, `settings.json`은 전에 만든 것이다. 배선 순서와 그리퍼 길이, 보정값이 반영되지 않았으니 **실제 로봇에서 실행하지 않는다.**
 
