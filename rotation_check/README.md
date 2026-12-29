@@ -1,122 +1,51 @@
-# 회전 각도 확인
+# 부품 방향 정렬
 
-물체(지우개)를 원하는 각도로 돌려 놓은 뒤, 손목 카메라로 바로 위에서 찍어 **실제로 그 각도로 놓였는지** 확인한다.
+제각각인 각도로 놓인 부품을 깊이 사진으로 재고, 등록할 때의 각도로 돌려 놓은 뒤 다시 찍어 확인한다.
 
 장비: HCR-3A, JRT JEGK-4276P 그리퍼, Mech-Eye NANO-GL(손목 장착)
 
-## 주요 파일
+## 파일
 
 | 파일 | 하는 일 |
 |---|---|
-| `main/rotation_check_app.py` | **실행 파일.** 촬영 → 돌려 놓기 → 다시 촬영 → 각도 오차 기록 (원래 이름 `9_app.py`) |
-| `main/angle_check.py` | 깊이 사진에서 물체의 긴 변 각도를 잰다 (로봇 base X축 기준) |
-| `main/pick_engine.py` | 집기·회전·놓기 경로를 만들고 검사한 뒤 실행한다 |
-| `main/app/angle.html` | 각도 확인 화면 |
-| `main/tray_run.py` | 여러 부품을 한 장에 찍어 각도를 재고, 차례로 돌려 놓는다 |
-| `main/tray_angle.py` | 깊이 점에서 기준면을 찾고 부품마다 회전각을 구한다 |
-| `main/app/tray.html` | 여러 부품 정렬 화면 |
-| `main/compare_angle.py` | 회전각 알고리즘 7가지의 각도, 오차, 걸린 시간을 비교한다 (로봇 없이 카메라만으로 된다) |
-
-## 폴더
-
-| 폴더 | 내용 | 원본 실습 폴더 |
-|---|---|---|
-| `main` | 실행 앱, 각도 측정, 경로 만들기와 실행 | D9 |
-| `vision` | 카메라 촬영, 물체 검출 | D5 |
-| `robot` | 카메라 → 로봇 좌표 변환, 로봇 통신, 안전 검사 | D6 |
-| `motion` | 이동 경로, 놓을 자리 | D7 |
-| `gripper` | 그리퍼 여닫기, 집기 전 검사 | D8 |
-| `common` | 함께 쓰는 로봇 모델과 계산 | D3 |
+| `main/rotation_check_app.py` | **실행 파일.** 화면을 열고 요청을 받는다 |
+| `main/tray_angle.py` | 깊이 점에서 기준면을 찾고, 특이점을 등록하고, 부품마다 회전각을 구한다 |
+| `main/tray_run.py` | 집어서 돌려 놓는 경로, 로봇 이동, 놓은 뒤 확인 |
+| `main/app/tray.html`, `tray.js` | 화면 |
+| `main/compare_angle.py` | 높이 지도 계산, 회전각 알고리즘 7가지 비교 |
+| `main/pick_engine.py`, `angle_check.py`, `look_shot.py` | 로봇 연결과 도달 검사, 카메라 자세 계산, 촬영 |
+| `main/paper_live.py` | 각도기 용지 맞춤 |
+| `robot/` | 로봇 통신과 안전 검사, 카메라 보정 |
+| `gripper/`, `motion/`, `common/`, `vision/` | 그리퍼, 이동 경로, 로봇 모델, 카메라 촬영 |
+| `positions.md` | 집는 위치와 놓는 위치 좌표 |
 
 코드가 폴더 이름으로 서로를 찾으므로, 이름을 바꾸려면 코드 속 경로도 함께 고쳐야 한다.
 
 ## 설치
 
-Python 3.11, Windows에서 확인했다. 검출 모델(`vision/model.pt`, 176 MB)은 Git LFS로 올렸으므로 [Git LFS](https://git-lfs.com)가 있어야 받아진다.
+Python 3.11, Windows에서 확인했다.
 
 ```
-git lfs install
 git clone https://github.com/ohjeongwoo02/part_alignment.git
 cd part_alignment/rotation_check
 pip install -r requirements.txt
 ```
 
-`vision/model.pt`가 1 KB 정도로 작으면 모델이 아니라 주소만 받아진 것이다. 저장소 폴더에서 `git lfs pull`을 실행한다.
-
 ## 설정 파일
 
-모두 저장소에 들어 있다. **우리 로봇과 카메라에서 잰 값이므로 다른 장비에 그대로 쓰면 안 된다.** 로봇, 카메라, 그리퍼, 작업대 위치가 바뀌면 아래 방법으로 다시 만든다.
+**우리 로봇과 카메라에서 잰 값이므로 다른 장비에 그대로 쓰면 안 된다.** 로봇, 카메라, 그리퍼, 작업대 위치가 바뀌면 다시 만든다.
 
 | 파일 | 내용 | 다시 만드는 방법 |
 |---|---|---|
-| `vision/model.pt` | 물체 검출 모델 (cup, doll, eraser) | 다시 학습한다 (학습 코드는 이 저장소에 없다) |
 | `robot/robot.json` | 로봇 IP, 작업 범위, 속도, 촬영 자세, 그리퍼 길이 | IP와 그리퍼 길이는 직접 고치고, 나머지는 `robot`에서 `python 1_save_home.py real` |
 | `robot/intrinsics.json` | 카메라 내부값 | `robot`에서 `python 1_save_intrinsics.py` |
 | `robot/eye_in_hand.json` | 손목 카메라가 달린 위치 | `robot`에서 `python 0_handeye.py real` |
 | `robot/T_base_cam.json` | 촬영 자세에서 카메라의 위치 | `robot`에서 `python 1_save_home.py real` |
-| `robot/grip_fix.json` | 「여러 부품 정렬」의 위치 보정값 | `code/pick_align.py stator real center`로 다시 잰 뒤 복사한다 |
-| `robot/offset.json` | 위치 보정값(지우개 화면) | 평균 위치 오차를 재서 직접 고친다 |
-| `motion/place.json` | 물체별 놓을 자리 | `motion`에서 `python 1_save_place.py class` |
+| `robot/grip_fix.json` | 위치 보정값 | `code/pick_align.py stator real center`로 다시 잰 뒤 복사한다 |
+| `robot/offset.json` | `grip_fix.json`이 없을 때만 쓰는 위치 보정값 | 평균 위치 오차를 재서 직접 고친다 |
 | `main/pick_settings.json` | 집는 깊이, 손목 회전 범위 | 직접 고친다 |
-| `main/calib_board.json` | 카메라 보정판 크기 | 직접 고친다 |
 
-`1_save_home.py real`을 실행하면 `offset.json`이 지워지므로, 실행한 뒤 보정값을 다시 재야 한다.
-
-### 처음 한 번 직접 찍어야 하는 사진
-
-빈 작업대 사진(`vision/captures/floor_depth.tiff`)은 저장소에 없다. 로봇을 촬영 자세에 두고 작업대를 비운 뒤 찍는다. 이 사진이 없으면 각도 확인을 시작하지 않는다.
-
-```
-cd vision
-python 1_capture_scene.py new
-```
-
-## 실행
-
-```
-cd main
-python readiness.py real              # 파일과 설정값 점검 (로봇은 움직이지 않는다)
-python rotation_check_app.py real
-```
-
-브라우저에서 http://127.0.0.1:8765/angle.html 을 열고 원하는 각도를 넣는다. **실제 로봇이 움직이므로 비상정지 버튼 옆에 사람이 있어야 한다.** 결과는 `main/angle_log.csv`에 쌓인다.
-
-`real` 없이 켜면 연습 모드다. 각도 확인은 쓸 수 없고, 안전 높이가 우리 로봇 기준이라 촬영·검출·좌표 변환까지만 된다.
-
-## 실험 결과 (잡는 중심을 옮기기 전)
-
-지우개를 목표 각도 30°로 놓은 실제 로봇 실험 11회다. **지금 저장소의 코드로 얻은 결과가 아니라, 잡는 중심을 11 mm 옮기기 전 코드의 결과다.** 원본 기록: [results/angle_log_before_grip_shift.csv](results/angle_log_before_grip_shift.csv)
-
-| 번호 | 시각 | 놓기 전 각도 | 놓은 각도 | 각도 오차 | 위치 차이 | 결과 |
-|---|---|---|---|---|---|---|
-| 1 | 12-28 17:07 | -66.1° | 114.3° | +84.3° | 9.1 mm | 어긋남 |
-| 2 | 12-28 17:14 | 40.0° | 19.8° | -10.2° | 22.3 mm | 어긋남 |
-| 3 | 12-28 17:18 | 79.3° | 16.6° | -13.4° | 18.7 mm | 어긋남 |
-| 4 | 12-28 17:19 | 72.8° | 15.1° | -14.9° | 17.2 mm | 어긋남 |
-| 5 | 12-28 17:20 | -1.4° | 14.5° | -15.5° | 16.7 mm | 어긋남 |
-| 6 | 12-28 17:29 | 43.6° | 14.8° | -15.2° | 17.8 mm | 어긋남 |
-| 7 | 12-28 17:31 | 40.4° | 15.8° | -14.2° | 17.7 mm | 어긋남 |
-| 8 | 12-28 17:35 | 26.1° | 13.0° | -17.0° | 17.8 mm | 어긋남 |
-| 9 | 12-28 17:36 | 69.5° | 19.2° | -10.8° | 18.9 mm | 어긋남 |
-| 10 | 12-28 17:38 | -65.2° | 9.7° | -20.3° | 18.4 mm | 어긋남 |
-| 11 | 12-29 09:23 | 52.2° | 36.8° | +6.8° | 20.4 mm | 통과 |
-
-- 11회 중 1회 통과했다.
-- 2~10번은 모두 같은 방향으로 틀어졌다. 평균 -14.6°, 범위 -10.2~-20.3°다. 1번은 오차가 크게 달라 평균에서 뺐다.
-- 11번은 손목을 15° 더 돌리는 보정을 넣고 한 번 실험한 것이다. 지금 코드는 이 보정을 빼고 잡는 중심을 옮기는 방법을 쓴다.
-- 1~5번은 집는 깊이가 16 mm, 6~11번은 18 mm다.
-
-## 현재 상태
-
-- 합격 기준은 각도 오차 10° 이내, 위치 차이 40 mm 이내다.
-- 잡을 때 지우개가 돌아가는 것을 줄이려고 잡는 중심을 11 mm 옮겼다(`pick_engine.py`의 `GRIP_SHIFT_BY_CLASS`). 이 변경은 계산으로만 확인했고 **실제 로봇에서는 아직 시험하지 않았다.**
-- 긴 변으로 각도를 재므로 둥근 물체는 잴 수 없고, 180° 뒤집힌 것은 구분하지 못한다.
-
-## 출처
-
-[vision-ai-robot-lab](https://github.com/nickjeong-michelo/vision-ai-robot-lab) 실습 코드를 바탕으로 수정했다. 로봇 모델과 three.js의 라이선스는 각 폴더에 있다.
-
-## 여러 부품 정렬
+## 사용법
 
 특이점(단자대, 홈, 커넥터)이 있는 같은 부품 여러 개를 사진 한 장으로 재고, 정한 각도로 돌려 놓는다. 12/29에 실제 로봇으로 디스크 하나를 옮긴 기록이 한 번 있다. 놓은 뒤 자동 확인은 가상 사진과 대역 로봇으로만 시험했다.
 
@@ -149,7 +78,7 @@ python tray_angle.py                  # 각도 계산 자체 점검
 
 집는 깊이와 JRT 파지 번호는 화면의 「집는 설정」에서 정하고 `main/tray_place.json`에 저장된다. 기본값은 올덤용인 파지 6번, 몸통 윗면에서 6 mm다(고정자 5번, 스텝모터 7번). 손끝은 작업대 위 10 mm보다 내려가지 않는다.
 
-이 화면은 실제 장비에서 `robot/grip_fix.json`으로 위치를 보정한다. 사진 좌표와 로봇 좌표가 약 7° 돌아가 있고 그리퍼 가운데가 손목 축에서 약 4 mm 치우쳐 있어, 자리마다 다른 양을 더한다. 이때 `offset.json`은 쓰지 않는다. 화면의 좌표와 각도는 모두 사진 기준이다. **각도는 붙여 둔 각도기 용지처럼 사진 오른쪽이 0°다**(로봇 X+는 90°). 용지를 다르게 붙이면 `tray_angle.py`의 `SHOW_DEG`를 바꾼다. 카메라나 홈 자세가 바뀌면 `code/pick_align.py stator real center`로 다시 재서 이 파일을 바꾼다.
+이 화면은 실제 장비에서 `robot/grip_fix.json`으로 위치를 보정한다. 사진 좌표와 로봇 좌표가 약 7° 돌아가 있고 그리퍼 가운데가 손목 축에서 약 4 mm 치우쳐 있어, 자리마다 다른 양을 더한다. 화면의 좌표와 각도는 모두 사진 기준이다. **각도는 붙여 둔 각도기 용지처럼 사진 오른쪽이 0°다**(로봇 X+는 90°). 용지를 다르게 붙이면 `tray_angle.py`의 `SHOW_DEG`를 바꾼다. 카메라나 홈 자세가 바뀌면 `code/pick_align.py stator real center`로 다시 재서 이 파일을 바꾼다.
 
 결과와 중간에 멈춘 이유는 `main/tray_angles.csv`, 단계별 시간은 `main/tray_times.csv`에 쌓인다. 등록한 특이점은 `main/parts/`, 놓는 위치는 `main/tray_place.json`에 저장된다.
 
@@ -187,3 +116,7 @@ python compare_angle.py files 기준.tiff 새.tiff --true 40   # 찍어 둔 깊�
 그다음 각도 계산은 둘이 같다. `main/captures/compare/last.png`에서 노란 화살표가 새 사진에서도 고른 특이점을 가리키면 제대로 잰 것이다.
 
 `shoot`은 부품 하나를 0° 방향으로 놓고 한 장, 돌려 놓고 한 장씩 찍는다. **찍는 동안 카메라(로봇)를 움직이면 안 된다.** 부품은 사진 가운데에 하나만 두고, 각도는 위에서 볼 때 반시계 방향이 +다. 결과는 `results/angle_compare.csv`에 쌓인다.
+
+## 출처
+
+[vision-ai-robot-lab](https://github.com/nickjeong-michelo/vision-ai-robot-lab) 실습 코드를 바탕으로 수정했다. 로봇 모델과 three.js의 라이선스는 각 폴더에 있다.
