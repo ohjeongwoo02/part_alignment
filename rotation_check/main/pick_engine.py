@@ -15,7 +15,7 @@
   GRIP_DEPTH_MM: 있으면 2번(집는 높이)·5번(놓는 높이)을 윗면 + DOWN_MM 대신 윗면 − GRIP_DEPTH_MM(손가락 끝)으로 바꾼다. motion은 그리퍼가 없는 날이라 고치지 않는다
     깊이 검사(작업대, 턱 받침)와 내리는 식은 gripper/grasp_check.py의 checked_depth, lower_to_depth다. 실제 장비 plan은 gripper/gripper_io.py의 JAW_LENGTH_MM이 비어 있으면 멈춘다
 - 집기 전 검사: 실제 장비 plan은 gripper/grasp_check.py로 세 턱이 내려갈 자리가 비었는지 vision 장면 depth에서 본다. 걸리면 경로를 만들지 않는다. 연습 plan은 건너뛴다
-실행: 앱(tray_app.py)이 부른다. 단독 실행 없음
+실행: 앱(rotation_check_app.py)이 부른다. 단독 실행 없음
 읽는 파일: ../robot/base_target.json, ../robot/robot.json, ../robot/offset.json(없으면 보정 없이 간다), ../motion/place.json, ../motion/2_move_path.py, ../gripper/gripper_io.py, ../common/robot_view.py, ../common/robot_model/hcr3a.npz, pick_settings.json, captures/slots.json
           실제 장비 plan은 ../gripper/grasp_check.py와 그 파일이 읽는 ../vision/target.json(장면 depth·마스크), ../robot/intrinsics.json, ../robot/T_base_cam.json도 읽는다
 쓰는 파일: captures/slots.json, app_log.csv
@@ -39,7 +39,7 @@ import numpy as np
 
 import angle_check
 
-ROOT = Path(__file__).resolve().parent.parent  # code/tray 폴더. robot, motion, gripper, main이 이 아래에 있다. 시험에서는 root 인자로 바꾼다
+ROOT = Path(__file__).resolve().parent.parent  # rotation_check 폴더. robot, motion, gripper, main이 이 아래에 있다. 시험에서는 root 인자로 바꾼다
 GRIP_AT = 2  # 이 경유점에 도착하면 그리퍼를 닫는다 (집는 높이). gripper/1_pick_place.py와 같다
 RELEASE_AT = 5  # 이 경유점에 도착하면 그리퍼를 연다 (놓는 높이)
 GRIPPER_TEXT = {GRIP_AT: "닫기(집기)", RELEASE_AT: "열기(놓기)"}
@@ -520,7 +520,7 @@ class _Run:
         self.legs: list[float] = []
         self.error: str | None = None
         self.look = None  # 카메라를 바로 위에 세우고 부른 look의 결과
-        self.laps: list[float] = []  # 접속부터 홈 복귀까지 빈틈없이 나눈 시간(s). 순서는 tray_app.py의 BENCH_MOVES
+        self.laps: list[float] = []  # 접속부터 홈 복귀까지 빈틈없이 나눈 시간(s). 순서는 rotation_check_app.py의 BENCH_MOVES
         self._clock = time.monotonic()
 
     def lap(self) -> None:

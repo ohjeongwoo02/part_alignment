@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>각도 확인</title>
+  <link rel="stylesheet" href="app.css">
+  <style>
+    .angle { max-width: 1200px; margin: 0 auto; padding: 1.5rem; display: grid; gap: 1.5rem; }
+    .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.5rem; align-items: start; }
+    .cols > * { min-width: 0; }
+    .field { display: flex; align-items: center; gap: 0.75rem; margin: 0 0 1rem; }
+    .field input { width: 6rem; font: inherit; font-size: 1.25rem; padding: 0.4rem 0.6rem; border: 1px solid var(--ink-2); border-radius: 6px; }
+    #view { width: 100%; max-width: 240px; display: block; background: var(--ground); border-radius: 6px; }
+    #run { width: 100%; margin: 1rem 0 0.5rem; }
+    #photo { width: 100%; border-radius: 6px; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 1rem; margin: 0 0 1rem; }
+    .stats dt { color: var(--ink-2); font-size: 0.9rem; }
+    .stats dd { margin: 0; font-size: 1.5rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+    td.bad { color: var(--fail); font-weight: 700; }
+    .bar a { color: var(--shell-ink); }
+  </style>
+</head>
+<body>
+  <header class="bar"><div class="bar-title"><h1>각도 확인</h1><span id="mode" class="mode">모드 확인 중</span></div><p class="bar-summary"><a href="./">시연 앱으로 돌아가기</a></p></header>
+  <main class="angle">
+    <div class="cols">
+      <section class="panel">
+        <h2>실행</h2>
+        <p class="field"><label for="want">원하는 각도</label><input id="want" type="number" min="-90" max="90" step="1" value="0"> °</p>
+        <p class="field"><label for="goal">목표 횟수</label><input id="goal" type="number" min="1" step="1" value="30"> 회</p>
+        <label class="estop"><input type="checkbox" id="estop"><span>비상정지 버튼 옆에 사람이 있고, 로봇 주변에 아무도 없습니다.</span></label>
+        <button type="button" id="run" class="btn btn-go" disabled>실행</button>
+        <p class="hint">작업대에 지우개 하나만 두고 손을 뺀 뒤 누르세요. 누르면 찍고 나서 로봇이 바로 움직입니다.</p>
+        <button type="button" id="home" class="btn btn-quiet" hidden>촬영 대기 자세로 보내기</button>
+      </section>
+      <section class="panel">
+        <h2>이렇게 놓습니다</h2>
+        <svg id="view" viewBox="0 0 240 240" role="img" aria-label="위에서 본 지우개 방향">
+          <path d="M120 225V25M225 120H25" stroke="#8a98a3" stroke-dasharray="4 4"/>
+          <text x="126" y="22" font-size="13">X+</text><text x="6" y="112" font-size="13">Y+</text>
+          <g id="eraser"><rect x="99" y="73" width="42" height="94" rx="4" fill="#1b4fae"/></g>
+        </svg>
+        <p class="hint">위에서 본 모습입니다. 위쪽이 로봇 X+, 왼쪽이 Y+입니다. 0°면 긴 변이 X 방향, 90°면 Y 방향입니다.</p>
+      </section>
+      <section class="panel">
+        <h2>놓은 뒤 바로 위에서 찍은 사진</h2>
+        <img id="photo" alt="놓은 뒤 찍은 사진" hidden>
+        <p class="hint">주황 사각형이 실제로 놓인 지우개, 초록 선이 원하는 방향입니다.</p>
+      </section>
+    </div>
+    <div id="notice" class="notice" role="status" hidden></div>
+    <section class="panel">
+      <h2>각도 오차</h2>
+      <dl class="stats" id="stats"></dl>
+      <div class="table-wrap"><table class="path"><thead><tr><th scope="col">회</th><th scope="col" class="num">놓기 전</th><th scope="col" class="num">원하는 각도</th><th scope="col" class="num">놓은 각도</th><th scope="col" class="num">오차</th><th scope="col" class="num">자리 차이</th><th scope="col">결과</th></tr></thead><tbody id="rows"></tbody></table></div>
+      <p class="hint" id="rule"></p>
+      <button type="button" id="reset" class="btn btn-quiet">1회부터 새로 세기</button>
+    </section>
+  </main>
+  <div id="moving" class="moving" role="alert" hidden><p><strong>로봇이 움직입니다.</strong> 이 화면으로는 멈출 수 없습니다. 멈추려면 <strong>펜던트 비상정지</strong>를 누르세요.</p></div>
+  <script src="angle.js"></script>
+</body>
+</html>
