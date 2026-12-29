@@ -1,0 +1,989 @@
+"""D9 시연 앱 — D1~D8 결과를 읽어 점검하고, 촬영 → 검출 → 경로 → 확인 → 동작으로 물체를 집어 옮긴다.
+
+실행: python rotation_check_app.py            연습 모드 (연습 장면·연습 로봇·연습 그리퍼. 아무것도 움직이지 않는다)
+      python rotation_check_app.py real       실제 장비 모드 (카메라, HCR-3A, 그리퍼. 조가 스스로 실행한다)
+      python rotation_check_app.py real nooffset   D6 보정(offset.json)이 있어도 빼고 간다. offset.json이 없으면 nooffset 없이도 보정 없이 가고, 준비 점검 M7이 경고로 알린다
+      --port 8765                다른 포트로 연다
+      --no-browser               브라우저를 자동으로 열지 않는다
+- 이 컴퓨터(127.0.0.1)에서만 열린다. 화면은 app/ 폴더, API는 /api/ 아래다
+- 로봇은 화면의 「동작」(경로 검사 통과 + 비상정지 확인 + 확인 번호)과 「촬영 대기 자세로 보내기」에서만 움직인다
+- 한 번에 한 요청만 실행한다. 실행 중 다른 요청은 「실행 중」으로 거절한다
+- 놓을 곳은 클래스마다 D7 place.json의 한 자리다. 앱은 그 파일을 고치지 않는다
+- 「시간 측정」(실제 장비 모드)은 지우개로 두 알고리즘의 단계별 시간과 놓은 각도를 재 bench_log.csv에 더한다. demo_log.csv에는 넣지 않는다
+- 「각도 확인」(/angle.html, 실제 장비 모드)은 지우개를 원하는 각도로 놓고 바로 위에서 찍어 각도 오차를 angle_log.csv에 더한다
+- 실제 장비 모드는 「동작」 한 번마다 demo_log.csv에 한 줄을 더한다(실습 3 시연 기록). 연습 모드는 demo_log.csv를 건드리지 않는다
+"""
+
+import csv
+import importlib.util
+import json
+import math
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import webbrowser
+from datetime import datetime
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import ModuleType
+from typing import ClassVar
+from urllib.parse import urlparse
+
+import cv2
+import numpy as np
+
+import angle_check
+import grasp_view
+import pick_engine
+import readiness
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent  # code/
+APP_DIR = HERE / "app"
+HOST = "127.0.0.1"
+PORT = 8765
+BODY_MAX = 64 * 1024
+OBJECT_MM = 3.0  # 연습 장면 지우기: 바닥보다 이만큼 높거나 depth가 빈 픽셀을 물체로 본다
+PLACED_MM = 40.0  # 놓을 곳에서 이 거리 안에 그 클래스가 보이면 잘 놓은 것으로 본다(12/24 지우개 실측 22 mm)
+SPOT_R_MM = 30.0  # 놓을 곳이 비었는지 볼 때 보는 둘레의 반지름
+SPOT_RISE_MM = 10.0  # 빈 작업대보다 이만큼 높은 픽셀을 물건으로 본다
+GRIPPER_Z_MM = 100.0  # 윗면이 이보다 높은 검출은 사진에 찍힌 그리퍼를 잘못 본 것이다(실측 Z 약 200)
+SPOT_MIN_PX = 10000  # 둘레 안에서 depth를 잰 픽셀이 이보다 적으면(보통 약 3만) 비었다고 말하지 않는다
+BENCH_CLASS = "eraser"  # 시간 측정에 쓰는 물체
+BENCH_OK_DEG = 10.0  # 놓은 각도가 계산한 각도와 이 안이면 잘 놓은 것으로 본다(12/24 지우개 사진 실측 7.4°)
+BENCH_MOVES = ["로봇 연결·그리퍼 열기", "1 물체 위로", "2 내려가기", "그리퍼 닫기", "3 들어올리기", "4 놓을 곳으로 / 돌리기", "5 내려놓기", "그리퍼 열기", "6 올라오기", "홈 복귀"]  # pick_engine의 laps_s 순서
+BENCH_STEPS = ["촬영", "검출", "좌표변환", "경로", *BENCH_MOVES, "재촬영", "재검출", "각도 계산"]
+BUSY = "실행 중입니다. 지금 실행이 끝난 뒤 다시 누르세요."
+NOT_CONFIRMED = "확인이 빠졌습니다. 비상정지 버튼 옆에 사람이 있는지 확인하고 다시 누르세요. 로봇은 움직이지 않았습니다."
+
+
+class Reply(Exception):
+    """요청을 여기서 끝내고 학생 말 한 줄로 답한다(로봇·파일은 그대로)."""
+
+    def __init__(self, reason: str, status: int = 200) -> None:
+        super().__init__(reason)
+        self.reason, self.status = reason, status
+
+
+def _load(path: Path, name: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise Reply(f"{path.as_posix()}가 없습니다.")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def erase_target(sample_dir: Path, u: float, v: float) -> int:
+    """연습 장면에서 (u, v)에 있는 물체를 바닥으로 지운다(로봇이 옮긴 것처럼). 지운 픽셀 수를 돌려준다.
+
+    물체 = 바닥 depth보다 OBJECT_MM 이상 높거나 depth가 빈 픽셀 중 (u, v)와 이어진 덩어리. 옆 물체와 붙어 있으면 함께 지워진다.
+    """
+    color = cv2.imread(str(sample_dir / "scene_color.png"))
+    depth = cv2.imread(str(sample_dir / "scene_depth.tiff"), cv2.IMREAD_UNCHANGED)
+    floor = cv2.imread(str(sample_dir / "floor_depth.tiff"), cv2.IMREAD_UNCHANGED)
+    if color is None or depth is None or floor is None:
+        raise Reply("연습 장면 파일(scene_color.png, scene_depth.tiff, floor_depth.tiff)이 없습니다. 「새 장면」으로 다시 시작하세요.")
+    with np.errstate(invalid="ignore"):
+        raised = ~np.isfinite(depth) | (floor - depth > OBJECT_MM)
+    raised = cv2.morphologyEx(raised.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    _, labels = cv2.connectedComponents(raised)
+    label = labels[round(v), round(u)]
+    if label == 0:
+        raise Reply(f"연습 장면의 (u {u:.0f}, v {v:.0f})에서 물체를 찾지 못해 지우지 못했습니다. 「새 장면」으로 다시 시작하세요.")
+    mask = cv2.dilate((labels == label).astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
+    new_color, new_depth = pick_engine.erase_object(color, depth, floor, mask)
+    cv2.imwrite(str(sample_dir / "scene_color.png"), new_color)
+    cv2.imwrite(str(sample_dir / "scene_depth.tiff"), new_depth)
+    return int(mask.sum())
+
+
+
+
+def photo_fill(photo: Path, mask: Path) -> str | None:
+    """작업대에 펼친 사진에서 목표 물체를 들어낸 자리를 덮을 색(#rrggbb): 마스크 바깥 둘레 띠(폭 7 px)의 가운데 값.
+
+    마스크(D5 target_mask.png)가 없거나 비었거나 사진과 크기가 다르면 None이고, 그러면 디지털 트윈은 사진 속 물체를 옮기지 않는다.
+    """
+    img, region = cv2.imread(str(photo)), cv2.imread(str(mask), cv2.IMREAD_GRAYSCALE)
+    if img is None or region is None or region.shape != img.shape[:2]:
+        return None
+    ring = (cv2.dilate(region, np.ones((15, 15), np.uint8)) > 0) & (region == 0)
+    if not region.any() or not ring.any():
+        return None
+    b, g, r = (int(v) for v in np.median(img[ring], axis=0))
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def twin_objects(csv_path: Path, k: dict, t: np.ndarray, target_uv: tuple[float, float] | None) -> list[dict]:
+    """D5 objects.csv의 물체마다 베이스 좌표 (가운데 X, Y, 위Z), 크기, 긴 쪽 방향. depth가 없는 물체는 뺀다.
+
+    디지털 트윈 그림용 근사다: 크기는 √넓이(px)를 mm로 바꾼 한 변, 방향은 사진의 긴 쪽 각도를 베이스로 옮긴 것.
+    """
+    if not csv_path.exists():
+        return []
+
+    def to_base(u: float, v: float, z: float) -> np.ndarray:
+        return t[:3, :3] @ np.array([(u - k["cx"]) * z / k["fx"], (v - k["cy"]) * z / k["fy"], z]) + t[:3, 3]
+
+    out = []
+    with open(csv_path, encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            u, v, z_top, angle, area = (float(row[c]) for c in ("u", "v", "z_top_mm", "angle_deg", "area_px"))
+            if not math.isfinite(z_top):
+                continue
+            c = to_base(u, v, z_top)
+            a = math.radians(angle)
+            d = to_base(u + 10 * math.cos(a), v + 10 * math.sin(a), z_top) - c
+            out.append({
+                "no": int(row["no"]), "class": row["class"], "score": float(row["score"]),
+                "x_mm": round(float(c[0]), 1) + 0.0, "y_mm": round(float(c[1]), 1) + 0.0, "z_top_mm": round(float(c[2]), 1) + 0.0,
+                "size_mm": round(math.sqrt(area) * z_top / k["fx"], 1), "yaw_deg": round(math.degrees(math.atan2(d[1], d[0])), 1) + 0.0,
+                "target": target_uv is not None and abs(u - target_uv[0]) <= 1 and abs(v - target_uv[1]) <= 1,
+            })
+    return out
+
+
+def _read_json(path: Path) -> dict | None:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def bench_means(path: Path) -> dict:
+    """bench_log.csv에서 알고리즘마다 {n, total_s, steps}: 끝까지 잰 회(「확인 못 함」 제외)의 평균 시간."""
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        rows = [r for r in csv.DictReader(f) if r["결과"] != "확인 못 함"]
+    out = {}
+    for algo in ("1", "2"):
+        mine = [r for r in rows if r["알고리즘"] == algo]
+        if mine:
+            mean = {s: round(sum(float(r[f"{s}_s"]) for r in mine) / len(mine), 2) for s in ("전체", *BENCH_STEPS)}
+            out[algo] = {"n": len(mine), "total_s": mean.pop("전체"), "steps": mean}
+    return out
+
+
+def _confirmed(body: dict) -> None:
+    if body.get("estop_ok") is not True or body.get("confirm") is not True:
+        raise Reply(NOT_CONFIRMED)
+
+
+class App:
+    """요청 하나를 처리하는 함수들과 실행 사이에 남는 상태(옮긴 수, 연습 장면 재사용)."""
+
+    def __init__(self, root: Path, real: bool, nooffset: bool = False) -> None:
+        self.root, self.real, self.nooffset = Path(root), real, nooffset
+        self.lock = threading.Lock()
+        self.moved = 0
+        self.reuse_scene = False  # 연습: 옮긴 물체를 지운 장면을 다시 검출한다(새로 만들면 물체가 되살아난다)
+        self.scene = 0  # 연습 장면 번호. 장면의 목표 물체를 다 옮기면 다음 번호로 넘어간다
+        self.target_path: Path | None = None
+        self.run_all = _load(self.root / "D8" / "2_run_all.py", "_d9_app_run_all")
+        self.log_demo = real  # 실제 장비 실행만 시연 기록에 남긴다. 연습 모드는 demo_log.csv를 쓰지 않는다
+        self.demo = datetime.now().strftime("%Y-%m-%d %H:%M")  # 앱을 켠 시각이 시연 하나의 이름이다
+        self.demo_runs = 0
+        self.stage_s: dict[str, float] = {}
+        self.angle: dict = {}  # 각도 확인 한 회: {token, want_deg, before_deg}
+        self.angle_new = False  # 다음 회부터 새 묶음으로 센다
+        self.bench: dict = {}  # 시간 측정 한 회: {token, algo, want_deg, seconds}. token이 「동작」의 확인 번호와 같을 때만 쓴다
+        self.queue: list[dict] = []  # 「전체 계획」의 순서표. 물체마다 {class, name, count, state, reason, slot, expected_s, dir, seconds}
+
+    # ---------- 경로·파일 ----------
+
+    def _robot(self):
+        robot_io = pick_engine.load_robot_io(self.root)
+        return robot_io, robot_io.load_limits(self.root / "D6" / "robot.json")
+
+    def _stages(self) -> list[tuple[str, Path, list[str], list[Path]]]:
+        d8 = self.root / "D8"
+        plan = [
+            (name, (d8 / folder).resolve(), args, [(d8 / out).resolve() for out in outs])
+            for name, folder, args, outs in self.run_all.stage_plan(self.real, self.scene)[:3]  # 4단계(모션)는 pick_engine이 한다
+        ]
+        return plan[1:] if self.reuse_scene and not self.real else plan
+
+    # ---------- 점검 ----------
+
+    def state(self, _body: dict) -> dict:
+        return {
+            "ok": True, "real": self.real, "busy": self.lock.locked(), "moved": self.moved,
+        }
+
+    def check(self, _body: dict) -> dict:
+        items = readiness.run_all(self.root, self.real, self.nooffset)
+        failed = sum(r["status"] == "fail" for r in items)
+        return {"ok": failed == 0, "items": items, "passed": sum(r["status"] == "ok" for r in items), "failed": failed, "total": len(items)}
+
+    # ---------- 촬영 → 검출 → 좌표 → 경로 ----------
+
+    def _wait_pose_problem(self) -> str:
+        """실제 장비: 촬영 대기 자세(home_joints_deg)에서 벗어나 있으면 이유 한 줄. 상태 포트만 읽고 움직이지 않는다."""
+        if not self.real:
+            return ""
+        robot_io, limits = self._robot()
+        if limits.home_joints_deg is None:
+            return "촬영 대기 자세가 저장되어 있지 않습니다. code/D6에서 python 1_save_home.py real을 먼저 실행하세요."
+        _, joints = robot_io.read_now(True, limits)
+        diff = max(abs(a - b) for a, b in zip(joints, limits.home_joints_deg))
+        if diff <= robot_io.HOME_TOL_DEG:
+            return ""
+        return f"로봇이 촬영 대기 자세가 아닙니다(관절 차이 최대 {diff:.1f}°, 허용 {robot_io.HOME_TOL_DEG}°). 「촬영 대기 자세로 보내기」를 누르세요."
+
+    def _run_stages(self) -> tuple[list[dict], dict | None]:
+        """촬영·검출·좌표변환을 D8 2_run_all.py의 run_stage로 돌린다. (단계 결과, 멈췄으면 그 결과)."""
+        done: list[dict] = []
+        for name, folder, args, outs in self._stages():
+            if name == "검출":
+                self.target_path = outs[0]
+            start = time.monotonic()
+            reason = self.run_all.run_stage(folder, args, outs)
+            done.append({"name": name, "ok": not reason, "reason": reason, "seconds": round(time.monotonic() - start, 1)})
+            if reason:
+                return done, done[-1]
+        return done, None
+
+    def _failed_checks(self) -> str:
+        """준비 점검에서 실패한 항목 번호들. 없으면 빈 문자열."""
+        return ", ".join(r["id"] for r in readiness.run_all(self.root, self.real, self.nooffset) if r["status"] == "fail")
+
+    def _not_ready(self) -> dict | None:
+        """찍기 전에 볼 것: 준비 점검과 촬영 대기 자세. 찍어도 되면 None."""
+        pick_engine.discard()  # 새로 찍다가 멈추면 전에 만든 경로가 남아 있지 않게 먼저 버린다
+        self.queue = []
+        failed = self._failed_checks()
+        if failed:
+            raise Reply(f"준비 점검을 통과하지 못한 항목이 있습니다: {failed}. 왼쪽 점검 목록에서 고칠 날을 확인하세요.")
+        problem = self._wait_pose_problem()
+        if problem:
+            return {"ok": False, "stage": "촬영 대기 자세", "reason": problem, "need_home": True, "stages": []}
+        return None
+
+    def prepare(self, _body: dict) -> dict:
+        blocked = self._not_ready()
+        if blocked:
+            return blocked
+        stages, stopped = self._run_stages()
+        self.stage_s = {s["name"]: s["seconds"] for s in stages}
+        if stopped:
+            finished = stopped["name"] == "검출" and "목표 물체(" in stopped["reason"] and "없습니다" in stopped["reason"]
+            moved = self.moved
+            if finished and not self.real:  # 다음 「촬영」은 다음 연습 장면으로 처음부터 센다
+                self.scene, self.reuse_scene, self.moved = self.scene + 1, False, 0
+                pick_engine.reset_slots(self.root)
+            return {"ok": False, "done": finished, "moved": moved, "stage": stopped["name"], "reason": stopped["reason"], "stages": stages}
+        p = pick_engine.plan(self.real, root=self.root, nooffset=self.nooffset)
+        stages.append({"name": "경로", "ok": p["ok"], "reason": p["reason"], "seconds": 0.0})
+        base = _read_json(self.root / "D6" / "base_target.json") or {}
+        found = _read_json(self.target_path) if self.target_path else None
+        return {**p, "stage": "" if p["ok"] else "경로", "stages": stages, "target": found, "base": base, "moved": self.moved}
+
+    # ---------- 전체 계획: 한 장면의 물체를 모두 찾아 순서를 세운다 ----------
+
+    def prepare_all(self, _body: dict) -> dict:
+        """한 번 찍어 물체를 모두 클래스로 나누고, 물체마다 경로를 검사해 순서표를 만든다. 첫 물체의 경로를 올려 둔다. 로봇은 움직이지 않는다."""
+        if not self.real:
+            raise Reply("「전체 계획」은 실제 장비 모드에서만 씁니다. python rotation_check_app.py real로 켜세요.")
+        return self._scan(self._stages()[0], [])
+
+    def _scan(self, shot: tuple[str, Path, list[str], list[Path]], before: list[dict]) -> dict:
+        """shot으로 찍고 물체를 모두 찾아 순서표를 새로 만든다. before는 앞 순서표다. 옮길 물체는 이번 사진으로만 정한다(앞 사진에 없던 물체도 넣는다). 이미 옮긴 클래스는 놓을 곳에서 다시 보여도 집지 않는다."""
+        blocked = self._not_ready()
+        if blocked:
+            return blocked
+        stages, stopped, found = self._shoot(shot)
+        if stopped:
+            return {"ok": False, "stage": stopped["name"], "reason": stopped["reason"], "stages": stages, "queue": []}
+        self._free_empty_spots()  # 옮긴 물체를 사람이 치웠거나 놓지 못했으면 그 클래스를 다시 옮길 수 있다
+        used = [pick_engine.place_name(key) for key in pick_engine.read_used(self.root)]
+        done = {q["name"]: q for q in before if q["state"] == "done" and q["slot"] in used}
+        found = [item for item in found if not (item["name"] in done and item["count"] == 1 and self._is_placed(done[item["name"]]))]  # 놓을 곳에 둔 그 물체. 더 있으면 놓을 곳이 찼다는 이유가 순서표에 나온다
+        new = [{"state": "skip" if "reason" in item else "wait", "reason": "", "slot": "", "expected_s": None, "seconds": 0.0, **item} for item in found]
+        self.queue = [*done.values(), *new]
+        taken: set[str] = set()
+        for item in self.queue:
+            if item["state"] == "wait":
+                self._check_item(item, taken)
+        self.stage_s = {s["name"]: s["seconds"] for s in stages}
+        return self._activate(stages)
+
+    def _shoot(self, shot: tuple[str, Path, list[str], list[Path]]) -> tuple[list[dict], dict | None, list[dict]]:
+        """shot으로 찍고 물체를 모두 찾는다. (단계 결과, 멈췄으면 그 결과, 클래스마다 찾은 것)."""
+        d5 = self.root / "D5"
+        detect = ("검출", d5, ["../D9/detect_all.py"], [d5 / "captures" / "plan" / "plan.json"])
+        stages = []
+        for name, folder, args, outs in (shot, detect):
+            start = time.monotonic()
+            reason = self.run_all.run_stage(folder, args, outs)
+            stages.append({"name": name, "ok": not reason, "reason": reason, "seconds": round(time.monotonic() - start, 1)})
+            if reason:
+                return stages, stages[-1], []
+        self.target_path = d5 / "target.json"
+        return stages, None, json.loads(detect[3][0].read_text(encoding="utf-8"))
+
+    def _recapture(self) -> tuple[str, Path, list[str], list[Path]]:
+        name, folder, _, outs = self._stages()[0]
+        return name, folder, ["../D9/recapture.py"], outs
+
+    # ---------- 놓을 곳을 사진으로 확인한다 ----------
+
+    def _camera(self) -> tuple[dict, np.ndarray]:
+        to_base = _load(self.root / "D6" / "2_to_base.py", "to_base_spots")
+        return to_base.load_intrinsics(self.root / "D6" / "intrinsics.json"), to_base.load_extrinsic(self.root / "D6" / "T_base_cam.json")[0]
+
+    def _spot(self, key: str) -> tuple[float, float]:
+        place = _read_json(self.root / "D7" / "place.json") or {}
+        spot = (place.get("by_class") or {}).get(key, place)
+        return spot["x_mm"], spot["y_mm"]
+
+    def _placed_mm(self, item: dict) -> float | None:
+        """마지막 사진에서 그 클래스 물체와 놓을 곳 사이의 가장 가까운 거리(mm). 보이지 않으면 None."""
+        spot = self._spot(item["key"])
+        return min((math.dist((o["x_mm"], o["y_mm"]), spot) for o in twin_objects(self.root / "D5" / "objects.csv", *self._camera(), None) if int(o["class"]) == item["class"] and o["z_top_mm"] < GRIPPER_Z_MM), default=None)
+
+    def _is_placed(self, item: dict) -> bool:
+        far = self._placed_mm(item)
+        return far is not None and far <= PLACED_MM
+
+    def _spot_empty(self, key: str) -> bool:
+        """마지막 사진의 depth를 빈 작업대 depth와 견줘 놓을 곳이 비었는지 본다. 잰 픽셀이 모자라 모르면 False."""
+        d5 = self.root / "D5" / "captures"
+        depth, floor = (cv2.imread(str(d5 / name), cv2.IMREAD_UNCHANGED) for name in ("scene_depth.tiff", "floor_depth.tiff"))
+        if depth is None or floor is None or depth.shape != floor.shape:
+            return False
+        near = pick_engine._load_grasp_check(self.root).NEAR_CAMERA_MM  # 사진에 찍힌 그리퍼를 뺀다
+        v, u = np.nonzero(np.isfinite(depth) & np.isfinite(floor) & (depth >= near) & (floor >= near))
+        k, t = self._camera()
+        z = floor[v, u].astype(float)
+        xy = (np.stack([(u - k["cx"]) * z / k["fx"], (v - k["cy"]) * z / k["fy"], z], axis=1) @ t[:3, :3].T + t[:3, 3])[:, :2]
+        around = np.hypot(*(xy - self._spot(key)).T) <= SPOT_R_MM
+        return int(around.sum()) >= SPOT_MIN_PX and float((z - depth[v, u] > SPOT_RISE_MM)[around].mean()) < 0.05
+
+    def _free_empty_spots(self) -> None:
+        """물체를 놓았다고 적혀 있지만 사진에서 빈 놓을 곳은 기록을 지운다."""
+        used = pick_engine.read_used(self.root)
+        kept = [key for key in used if not self._spot_empty(key)]
+        if kept != used:
+            pick_engine._write_used(self.root, kept)
+
+    def check_placed(self, _body: dict) -> dict:
+        """방금 옮긴 물체가 놓을 곳에 있는지 홈 포즈에서 다시 찍어 본다. placed는 ok(있다), missing(비었다), unsure(모른다). 로봇은 움직이지 않는다."""
+        item = next((q for q in reversed(self.queue) if q["state"] == "done"), None)
+        if item is None:
+            raise Reply("확인할 물체가 없습니다. 「전체 계획」을 다시 누르세요.")
+        pick_engine.discard()
+        why = self._wait_pose_problem()
+        if not why:
+            _, stopped, _ = self._shoot(self._recapture())
+            why = stopped["reason"] if stopped else ""
+        far = None if why else self._placed_mm(item)
+        if why:
+            placed, text = "unsure", f"{item['name']}: 다시 찍지 못해 확인하지 못했습니다. {why}"
+        elif far is not None and far <= PLACED_MM:
+            placed, text = "ok", f"{item['name']}: 놓을 곳에 잘 놓았습니다. 저장한 자리와 {far:.0f} mm 차이"
+        elif self._spot_empty(item["key"]):
+            placed, text = "missing", f"{item['name']}: 놓을 곳이 비어 있습니다. " + ("사진에서 보이지 않습니다. 떨어졌는지 보세요." if far is None else f"놓을 곳에서 {far:.0f} mm 떨어진 곳에 있습니다.")
+            item.update(state="skip", reason="놓을 곳에 없습니다")
+            self.moved -= 1
+        else:
+            placed, text = "unsure", f"{item['name']}: 놓을 곳에 무언가 있지만 {item['name']}인지 확인하지 못했습니다. 눈으로 보세요."
+        if placed == "ok":
+            item["reason"] = f"사진으로 확인, {far:.0f} mm 차이"
+        return {"ok": True, "placed": placed, "reason": text, "moved": self.moved, "queue": self._queue_view()}
+
+    def _check_item(self, item: dict, taken: set[str]) -> None:
+        """물체 하나를 베이스 좌표로 바꾸고 경로를 검사해 순서표에 적는다. taken은 앞 물체들이 쓸 놓을 곳."""
+        self._restore(item, base=False)
+        base = self.root / "D6" / "base_target.json"
+        start = time.monotonic()
+        reason = self.run_all.run_stage(self.root / "D6", ["2_to_base.py"], [base])
+        item["seconds"] = round(time.monotonic() - start, 1)
+        if not reason:
+            shutil.copy(base, self.root / "D5" / item["dir"] / "base_target.json")
+            p = pick_engine.plan(True, root=self.root, nooffset=self.nooffset)
+            reason = p["reason"]
+            if p["ok"] and p["slot"]["key"] in taken:
+                reason = f"놓을 곳이 앞 물체와 같습니다({p['slot']['name']}). D7에서 python 1_save_place.py class로 클래스마다 자리를 저장하세요."
+            elif p["ok"]:
+                taken.add(p["slot"]["key"])
+                item.update(key=p["slot"]["key"], slot=p["slot"]["name"], expected_s=round(sum(r["expected_s"] or 0.0 for r in p["path"]), 1))
+        if reason:
+            item.update(state="skip", reason=reason)
+
+    def _restore(self, item: dict, base: bool = True) -> None:
+        """그 물체의 검출 결과(와 베이스 좌표)를 D5, D6의 제자리에 둔다. 경로 만들기, 디지털 트윈, 「동작」 직전 검사가 이 파일을 읽는다."""
+        d5 = self.root / "D5"
+        saved = d5 / item["dir"]
+        shutil.copy(saved / "target.json", d5 / "target.json")
+        for name in ("target_mask.png", "target.png"):
+            shutil.copy(saved / name, d5 / "captures" / name)
+        if base:
+            shutil.copy(saved / "base_target.json", self.root / "D6" / "base_target.json")
+
+    def _activate(self, stages: list[dict]) -> dict:
+        """순서표에서 다음 물체의 경로를 올린다. 옮길 물체가 없으면 done True, 있는데 모두 걸리면 이유와 함께 ok False."""
+        pick_engine.discard()
+        for item in self.queue:
+            if item["state"] != "wait":
+                continue
+            self._restore(item)
+            p = pick_engine.plan(True, root=self.root, nooffset=self.nooffset)
+            if not p["ok"]:  # 순서표를 만든 뒤 설정이나 놓을 곳이 바뀌었다
+                item.update(state="skip", reason=p["reason"])
+                continue
+            item["state"] = "now"
+            self.stage_s["좌표변환"] = item["seconds"]
+            done = [*stages, {"name": "좌표변환", "ok": True, "reason": "", "seconds": item["seconds"]}, {"name": "경로", "ok": True, "reason": "", "seconds": 0.0}]
+            base = _read_json(self.root / "D6" / "base_target.json") or {}
+            return {**p, "stage": "", "stages": done, "target": _read_json(self.target_path), "base": base, "moved": self.moved, "queue": self._queue_view()}
+        if all(q["state"] == "done" or "dir" not in q for q in self.queue):  # dir가 없으면 작업대 영역(ROI_PX) 밖에서 찾은 것이라 옮길 물체가 아니다
+            return {"ok": False, "done": True, "stage": "", "reason": "이동할 물체가 없습니다.", "stages": stages, "moved": self.moved, "queue": self._queue_view()}
+        why = " / ".join(f"{q['name']}: {q['reason']}" for q in self.queue if q["state"] == "skip")
+        return {"ok": False, "stage": "경로", "reason": f"옮길 수 있는 물체가 없습니다. {why}", "stages": [*stages, {"name": "경로", "ok": False, "reason": why, "seconds": 0.0}], "queue": self._queue_view()}
+
+    def _queue_view(self) -> list[dict]:
+        return [{k: q[k] for k in ("name", "count", "state", "reason", "slot", "expected_s")} for q in self.queue]
+
+    def plan_next(self, _body: dict) -> dict:
+        """홈 포즈에서 다시 찍어 그 사진에 있는 물체의 자리와 경로를 새로 계산하고 다음 물체로 넘어간다. 로봇은 움직이지 않는다."""
+        if not self.real:
+            raise Reply("「전체 계획」은 실제 장비 모드에서만 씁니다. python rotation_check_app.py real로 켜세요.")
+        return self._scan(self._recapture(), self.queue)
+
+    def _finish_item(self, ok: bool) -> None:
+        """「동작」 결과를 순서표에 적는다. 멈췄으면 물체와 로봇이 어디 있는지 모르므로 순서표를 버리고 다시 찍게 한다."""
+        if not ok:
+            self.queue = []
+        for item in self.queue:
+            if item["state"] == "now":
+                item["state"] = "done"
+
+    # ---------- 시간 측정: 알고리즘 1(놓을 곳으로 옮기기)과 2(제자리에서 돌리기) ----------
+
+    def _to_base(self, item: dict) -> tuple[float, str]:
+        """물체 하나를 베이스 좌표로 바꾼다(D6 base_target.json). (걸린 시간 s, 멈춘 이유)."""
+        start = time.monotonic()
+        self._restore(item, base=False)
+        reason = self.run_all.run_stage(self.root / "D6", ["2_to_base.py"], [self.root / "D6" / "base_target.json"])
+        return time.monotonic() - start, reason
+
+    def _stopped(self, stages: list[dict], name: str, reason: str) -> dict:
+        return {"ok": False, "stage": name, "reason": reason, "stages": [*stages, {"name": name, "ok": False, "reason": reason, "seconds": 0.0}]}
+
+    def _shoot_eraser(self) -> tuple[list[dict], float, dict, dict | None]:
+        """홈 포즈에서 바로 찍어 지우개 하나의 베이스 좌표와 각도를 구한다. (단계 결과, 좌표변환 시간 s, base_target.json, 멈췄으면 답할 내용)."""
+        blocked = self._not_ready()
+        if blocked:
+            return [], 0.0, {}, blocked
+        stages, stopped, found = self._shoot(self._recapture())
+        if stopped:
+            return stages, 0.0, {}, {"ok": False, "stage": stopped["name"], "reason": stopped["reason"], "stages": stages}
+        self._free_empty_spots()
+        inside = [q for q in found if "dir" in q]
+        if [(q["name"], q["count"]) for q in inside] != [(BENCH_CLASS, 1)]:
+            seen = ", ".join(f"{q['name']} {q['count']}개" for q in inside) or "없음"
+            return stages, 0.0, {}, self._stopped(stages, "좌표변환", f"작업대에 {BENCH_CLASS} 하나만 두고 다시 누르세요. 지금 보이는 물체: {seen}")
+        seconds, reason = self._to_base(inside[0])
+        base = {} if reason else _read_json(self.root / "D6" / "base_target.json") or {}
+        if not reason and base.get("yaw_base_deg") is None:
+            reason = "지우개의 긴 방향을 찾지 못해 각도를 확인할 수 없습니다. 지우개를 눕혀 놓고 다시 누르세요."
+        if reason:
+            return stages, seconds, base, self._stopped(stages, "좌표변환", reason)
+        stages.append({"name": "좌표변환", "ok": True, "reason": "", "seconds": round(seconds, 1)})
+        return stages, seconds, base, None
+
+    def prepare_bench(self, body: dict) -> dict:
+        """지우개 하나를 찍고 알고리즘 1이나 2의 경로를 만든다. 사람이 Enter를 누르는 시간이 섞이지 않게 바로 찍는다. 로봇은 움직이지 않는다."""
+        algo = body.get("algo")
+        if algo not in (1, 2):
+            raise Reply("알고리즘 번호는 1이나 2입니다.")
+        if not self.real:
+            raise Reply("시간 측정은 실제 장비 모드에서만 씁니다. python rotation_check_app.py real로 켜세요.")
+        stages, seconds, base, blocked = self._shoot_eraser()
+        if blocked:
+            return blocked
+        yaw = base["yaw_base_deg"]
+        start = time.monotonic()
+        p = pick_engine.plan(True, root=self.root, nooffset=self.nooffset, inplace=algo == 2)
+        plan_s = time.monotonic() - start
+        if not p["ok"]:
+            return self._stopped(stages, "경로", p["reason"])
+        stages.append({"name": "경로", "ok": True, "reason": "", "seconds": round(plan_s, 1)})
+        grip, place = (pick_engine._latest["path"][n - 1][1].rotation_deg[2] for n in (pick_engine.GRIP_AT, pick_engine.RELEASE_AT))
+        self.bench = {"token": p["token"], "algo": algo, "turn_deg": place - grip, "want_deg": angle_check.half_turn(yaw + place - grip), "seconds": [stages[0]["seconds"], stages[1]["seconds"], seconds, plan_s]}
+        return {**p, "stage": "", "stages": stages, "target": _read_json(self.target_path), "base": base, "moved": self.moved, "bench": algo}
+
+    def _finish_bench(self, bench: dict, out: dict) -> dict:
+        """홈 포즈에서 다시 찍어 지우개 각도를 확인하고, 단계별 시간을 bench_log.csv에 한 줄 더한다."""
+        shots, stopped, found = self._shoot(self._recapture())
+        seconds = [*bench["seconds"], *out["laps_s"], *(s["seconds"] for s in shots)]
+        why, yaw, far = stopped["reason"] if stopped else "", None, None
+        item = next((q for q in found if q["name"] == BENCH_CLASS and "dir" in q), None)
+        if not why and item is None:
+            why = "다시 찍은 사진에서 지우개를 찾지 못했습니다."
+        if not why:
+            base_s, why = self._to_base(item)
+            seconds.append(base_s)
+        if not why:
+            base = _read_json(self.root / "D6" / "base_target.json") or {}
+            yaw, far = base.get("yaw_base_deg"), math.dist((base["x_mm"], base["y_mm"]), (out["slot"]["x_mm"], out["slot"]["y_mm"]))
+            why = "다시 찍은 사진에서 지우개의 긴 방향을 찾지 못했습니다." if yaw is None else ""
+        diff = None if yaw is None else angle_check.half_turn(yaw - bench["want_deg"])
+        if why:
+            placed, text = "확인 못 함", why
+        else:
+            placed = "통과" if abs(diff) <= BENCH_OK_DEG and far <= PLACED_MM else "어긋남"
+            text = f"각도 목표 {bench['want_deg']:.1f}°, 실제 {yaw:.1f}°, 차이 {diff:+.1f}° (허용 {BENCH_OK_DEG:.0f}°). 놓을 자리와 {far:.0f} mm 차이 (허용 {PLACED_MM:.0f} mm)."
+        steps = {name: round(s, 2) for name, s in zip(BENCH_STEPS, seconds)}
+        total = round(sum(steps.values()), 2)
+        path = self.root / "D9" / "bench_log.csv"
+        new = not path.exists()
+        with path.open("a", newline="", encoding="utf-8-sig") as f:
+            w = csv.writer(f)
+            if new:
+                w.writerow(["시각", "알고리즘", "결과", "돌린 각도_deg", "목표 각도_deg", "실제 각도_deg", "차이_deg", "자리 차이_mm", "전체_s", *(f"{s}_s" for s in BENCH_STEPS)])
+            w.writerow([datetime.now().strftime("%Y-%m-%d %H:%M:%S"), bench["algo"], placed, *("" if v is None else round(v, 1) for v in (bench["turn_deg"], bench["want_deg"], yaw, diff, far)), total, *(steps.get(s, "") for s in BENCH_STEPS)])
+        return {"algo": bench["algo"], "placed": placed, "reason": text, "total_s": total, "steps": steps, "means": bench_means(path)}
+
+    # ---------- 각도 확인: 원하는 각도로 놓고 바로 위에서 찍어 잰다 (angle.html) ----------
+
+    def _angle_rows(self) -> list[dict]:
+        path = self.root / "D9" / "angle_log.csv"
+        if not path.exists():
+            return []
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            return list(csv.DictReader(f))
+
+    def angle_state(self, _body: dict) -> dict:
+        """지금 묶음의 회마다 결과. 앱을 다시 켜도 이어서 센다."""
+        rows = self._angle_rows()
+        rows = [] if self.angle_new else [r for r in rows if r["묶음"] == rows[-1]["묶음"]]
+        return {"ok": True, "real": self.real, "rows": rows, "ok_deg": BENCH_OK_DEG, "ok_mm": PLACED_MM}
+
+    def angle_reset(self, _body: dict) -> dict:
+        """다음 회부터 새 묶음으로 1회부터 센다. 앞 기록은 angle_log.csv에 남는다."""
+        self.angle_new = True
+        return self.angle_state({})
+
+    def angle_prepare(self, body: dict) -> dict:
+        """지우개를 찍고 긴 변이 want_deg(베이스 X축 기준 °)가 되게 놓는 경로를 만든다. 로봇은 움직이지 않는다."""
+        want = body.get("want_deg")
+        if isinstance(want, bool) or not isinstance(want, (int, float)) or not -90 <= want <= 90:
+            raise Reply("원하는 각도는 -90에서 90 사이 숫자로 넣으세요.")
+        if not self.real:
+            raise Reply("각도 확인은 실제 장비 모드에서만 씁니다. python rotation_check_app.py real로 켜세요.")
+        stages, _, base, blocked = self._shoot_eraser()
+        if blocked:
+            return blocked
+        p = pick_engine.plan(True, root=self.root, nooffset=self.nooffset, want_deg=float(want), look=lambda *robot: self._look(float(want), base, p["slot"], *robot))
+        if not p["ok"]:
+            return self._stopped(stages, "경로", p["reason"])
+        self.angle = {"token": p["token"], "want_deg": float(want), "before_deg": base["yaw_base_deg"]}
+        grip, place = (pick_engine._latest["path"][n - 1][1].rotation_deg[2] for n in (pick_engine.GRIP_AT, pick_engine.RELEASE_AT))
+        return {**p, "stages": stages, "before_deg": base["yaw_base_deg"], "turn_deg": round(place - grip, 1)}
+
+    def _look(self, want: float, base: dict, slot: dict, flange, joints, home_now) -> dict:
+        """로봇이 놓은 자리 위에 멈춘 동안 찍고 각도를 잰다. 실패해도 로봇이 홈으로 돌아가게 이유만 돌려준다."""
+        d9, d6 = self.root / "D9", self.root / "D6"
+        shots = [d9 / "captures" / name for name in ("look_color.png", "look_depth.tiff")]
+        self.image_path("look").unlink(missing_ok=True)
+        try:
+            if flange is None:
+                return {"why": "로봇이 보고한 자세가 찍을 자리와 달라 카메라 위치를 믿을 수 없습니다."}
+            why = self.run_all.run_stage(d9, ["look_shot.py"], shots)
+            if why:
+                return {"why": why}
+            color, depth = (cv2.imread(str(path), cv2.IMREAD_UNCHANGED) for path in shots)
+            cv2.imwrite(str(self.image_path("look")), color)
+            k, _ = self._camera()
+            t = angle_check.camera_pose(angle_check.load_save_home(d6), flange, joints, home_now, self._robot()[1].home_pose)
+            top = max(base["z_mm"], slot["z_mm"])
+            found = angle_check.measure(depth, k, t, (slot["x_mm"], slot["y_mm"]), base["table_z_mm"], top)
+            cv2.imwrite(str(self.image_path("look")), angle_check.draw(color, found, k, t, want, top))
+            return {"why": "", "yaw_deg": found["yaw_deg"], "far_mm": math.dist((found["x_mm"], found["y_mm"]), (slot["x_mm"], slot["y_mm"]))}
+        except (SystemExit, OSError, ValueError, cv2.error) as e:
+            return {"why": str(e)}
+
+    def _finish_angle(self, angle: dict, look: dict) -> dict:
+        """한 회의 각도 오차를 angle_log.csv에 한 줄 더하고 그 줄을 돌려준다."""
+        rows = self._angle_rows()
+        last = rows[-1] if rows else {"묶음": "0", "회": "0"}
+        fresh = self.angle_new or not rows
+        yaw, far = look.get("yaw_deg"), look.get("far_mm")
+        diff = None if yaw is None else angle_check.half_turn(yaw - angle["want_deg"])
+        result = "확인 못 함" if diff is None else "통과" if abs(diff) <= BENCH_OK_DEG and far <= PLACED_MM else "어긋남"
+        shown = None if diff is None else angle["want_deg"] + diff  # 원하는 각도 옆에 적는다(예: 90°를 원했으면 −88°가 아니라 92°)
+        row = {
+            "묶음": int(last["묶음"]) + fresh, "회": 1 if fresh else int(last["회"]) + 1, "시각": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "원하는 각도_deg": angle["want_deg"], "놓기 전 각도_deg": angle["before_deg"], **{name: "" if v is None else round(v, 1) for name, v in (("놓은 각도_deg", shown), ("오차_deg", diff), ("자리 차이_mm", far))},
+            "결과": result, "이유": look["why"],
+        }
+        with (self.root / "D9" / "angle_log.csv").open("a", newline="", encoding="utf-8-sig" if not rows else "utf-8") as f:
+            w = csv.DictWriter(f, list(row))
+            if not rows:
+                w.writeheader()
+            w.writerow(row)
+        self.angle_new = False
+        return row
+
+    # ---------- 동작 ----------
+
+    def execute(self, body: dict) -> dict:
+        _confirmed(body)
+        failed = self._failed_checks()
+        if failed:  # 경로를 만든 뒤 설정 파일이 바뀌어 준비 점검이 실패가 됐다. 그 전에 만든 경로로는 움직이지 않는다
+            pick_engine.discard()
+            raise Reply(f"준비 점검을 통과하지 못한 항목이 있습니다: {failed}. 고친 뒤 경로를 다시 만드세요. 로봇은 움직이지 않았습니다.")
+        out = pick_engine.execute(str(body.get("token") or ""), self.real, self.root)
+        if self.bench and self.bench["token"] == body.get("token"):  # 시간 측정은 시연 기록(demo_log.csv)과 옮긴 수에 넣지 않는다
+            bench, self.bench = self.bench, {}
+            return {**out, "moved": self.moved, "queue": [], "bench": self._finish_bench(bench, out) if out["ok"] else None}
+        if self.angle and self.angle["token"] == body.get("token"):  # 각도 확인도 시연 기록에 넣지 않는다
+            angle, self.angle = self.angle, {}
+            return {**out, "row": self._finish_angle(angle, out["look"]) if out.get("look") else None}
+        if self.log_demo and out["reason"] != pick_engine.MISMATCH:  # 확인 번호가 틀려 거절된 요청은 회가 아니다
+            self._log_demo(out)
+        self._finish_item(out["ok"])
+        if out["ok"]:
+            self.moved += 1
+            if not self.real:
+                found = _read_json(self.target_path) if self.target_path else None
+                if found:
+                    erase_target(self.target_path.parent, found["u"], found["v"])
+                    self.reuse_scene = True
+        return {**out, "moved": self.moved, "queue": self._queue_view()}
+
+    def _log_demo(self, out: dict) -> None:
+        """「동작」 한 번을 demo_log.csv 한 줄로 남긴다. 열은 2_summarize_log.py, 5_failure_cases.py가 그대로 읽는 모양이다."""
+        self.demo_runs += 1
+        done, obj, spot = out["completed"], out.get("object") or {}, out["slot"]
+        stages = [self.stage_s.get(s, 0.0) for s in self.run_all.STAGES[:3]]  # 촬영을 건너뛴 회(연습 장면 재사용)는 0
+        row = [
+            self.demo, self.demo_runs, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "실제 장비" if self.real else "연습", "",
+            "완주" if done else f"4단계 {self.run_all.STAGES[3]}", "" if done else out["reason"], *stages, round(sum(out.get("legs_s") or []), 1) if done else "",
+            "기본", *([obj["name"], f"{obj['x_mm']:.1f}", f"{obj['y_mm']:.1f}", f"({spot['x_mm']:.1f}, {spot['y_mm']:.1f})"] if done else [""] * 4),
+        ]
+        path = self.root / "D9" / "demo_log.csv"
+        new = not path.exists()
+        with path.open("a", newline="", encoding="utf-8-sig") as f:
+            w = csv.writer(f)
+            if new:
+                w.writerow(["시연", "회", "시각", "모드", "장면", "결과", "멈춘 이유", *(f"{s}_s" for s in self.run_all.STAGES), "변형", "물체", "물체_X_mm", "물체_Y_mm", "놓을 곳"])
+            w.writerow(row)
+
+    def go_home(self, body: dict) -> dict:
+        _confirmed(body)
+        robot_io, limits = self._robot()
+        robot = robot_io.connect(self.real, limits)
+        try:
+            robot_io.move_home(robot, limits)
+        except robot_io.SafetyError as e:
+            raise Reply(f"촬영 대기 자세로 가지 못했습니다: {e}") from None
+        finally:
+            robot.close()
+        return {"ok": True, "reason": "촬영 대기 자세에 도착했습니다."}
+
+    def reset_slots(self, _body: dict) -> dict:
+        pick_engine.reset_slots(self.root)
+        return {"ok": True, "reason": "놓을 곳을 모두 비웠습니다. 실제 놓을 곳의 물체도 치웠는지 보세요."}
+
+    # ---------- 장비 테스트 (사람이 누를 때만) ----------
+
+    def test_robot(self, _body: dict) -> dict:
+        robot_io, limits = self._robot()
+        pose, joints = robot_io.read_now(self.real, limits)
+        return {"ok": True, "reason": "로봇 상태를 읽었습니다. 로봇은 움직이지 않았습니다.", "tool_pose": [pose.x_mm, pose.y_mm, pose.z_mm, *pose.rotation_deg], "joints_deg": list(joints)}
+
+    def test_camera(self, _body: dict) -> dict:
+        _, folder, args, outs = self.run_all.stage_plan(self.real, self.scene)[0]
+        folder, outs = (self.root / "D8" / folder).resolve(), [(self.root / "D8" / o).resolve() for o in outs]
+        reason = self.run_all.run_stage(folder, args, outs)
+        self.reuse_scene = False  # 연습 장면을 새로 만들었으니 지운 장면은 사라졌다
+        return {"ok": not reason, "reason": reason or "사진을 한 장 찍었습니다."}
+
+    def test_gripper(self, body: dict) -> dict:
+        _confirmed(body)
+        robot_io, limits = self._robot()
+        robot = robot_io.connect(self.real, limits)
+        gripper = None
+        try:
+            gripper = pick_engine.connect_gripper(self.real, limits, robot, self.root)
+            wait_s = pick_engine.gripper_wait_s(self.root)  # 다 여닫히기 전에 반대 명령을 주지 않는다
+            for step in (gripper.release, gripper.grip, gripper.release):
+                step()
+                time.sleep(wait_s)
+        finally:
+            if gripper is not None:
+                gripper.disconnect()
+            robot.close()
+        return {"ok": True, "reason": "그리퍼를 열고 닫고 다시 열었습니다. 완료 신호(DI)는 아직 읽지 않습니다 — 눈으로 확인하세요."}
+
+    # ---------- 놓을 곳 ----------
+
+    def places(self, _body: dict) -> dict:
+        """클래스마다 놓을 곳 한 자리와 이미 물체를 놓았는지(used)."""
+        spots, used = readiness.place_spots(self.root), pick_engine.read_used(self.root)
+        classes = [{**c, "name": pick_engine.place_name(c["key"]), "used": c["key"] in used} for c in spots["classes"]]
+        return {"ok": True, **spots, "classes": classes}
+
+    # ---------- 디지털 트윈 ----------
+
+    def twin(self, _body: dict) -> dict:
+        """작업 범위, 로봇(촬영 대기 자세)과 그리퍼, 카메라와 찍은 사진, 물체, 경로, 놓을 곳을 베이스 좌표(mm)로. 파일만 읽고 로봇에 접속하지 않는다."""
+        to_base = _load(self.root / "D6" / "2_to_base.py", "to_base_twin")
+        _, limits = self._robot()
+        notes, camera, objects, box = [], None, [], None
+        d5 = self.root / "D5" if self.real else self.root / "D5" / "captures" / "sample"
+        target = _read_json(self.target_path or d5 / "target.json")
+        try:
+            t, _ = to_base.load_extrinsic(self.root / "D6" / "T_base_cam.json")
+            k = to_base.load_intrinsics(self.root / "D6" / "intrinsics.json")
+            camera = {
+                "position": [round(float(a), 1) + 0.0 for a in t[:3, 3]], "look": [round(float(a), 4) + 0.0 for a in t[:3, 2]],
+                "up": [round(float(-a), 4) + 0.0 for a in t[:3, 1]], "fov_deg": round(math.degrees(2 * math.atan(k["cy"] / k["fy"])), 1),
+                "aspect": round(k["cx"] / k["cy"], 3),
+                "on_wrist": (_read_json(self.root / "D6" / "T_base_cam.json") or {}).get("setup") == "eye_in_hand",  # 손목 카메라는 로봇과 함께 움직인다
+            }
+            objects = twin_objects(d5 / "objects.csv", k, t, (target["u"], target["v"]) if target else None)
+            box = self._target_box(objects, target, k, t)
+            names = readiness._class_names(self.root) or {}  # objects.csv의 class는 번호다. torch가 없으면 번호 그대로
+            for o in objects:
+                o["class"] = names.get(int(o["class"]), o["class"]) if o["class"].isdigit() else o["class"]
+        except SystemExit as e:
+            notes.append(f"카메라·물체를 그리지 못했습니다: {e}")
+        if not objects:
+            notes.append("검출한 물체가 없습니다. 「촬영」을 먼저 누르세요.")
+        poses = pick_engine._latest.get("path", [])
+        path = [{"name": name, "x_mm": p.x_mm, "y_mm": p.y_mm, "z_mm": p.z_mm} for name, p, _ in poses]
+        h = limits.home_pose
+        home_joints, path_joints = self._twin_joints(limits, [p for _, p, _ in poses], notes)
+        try:
+            gripper, why = pick_engine.gripper_shape(self.root, self.real, limits)
+        except SystemExit as e:
+            gripper, why = None, f"그리퍼를 그리지 못했습니다: {e}"
+        if why:
+            notes.append(why)
+        grasp = self._twin_grasp(box, gripper)
+        notes += grasp_view.warnings(grasp) if grasp else []
+        photo = next((name for name in ("target", "scene") if self.image_path(name).exists()), None)  # 검출 결과 사진이 없으면 찍은 사진 그대로
+        return {
+            "ok": True, "real": self.real, "box": [list(axis) for axis in limits.workspace_mm],
+            "home": None if h is None else [h.x_mm, h.y_mm, h.z_mm, *h.rotation_deg], "home_joints": home_joints, "path_joints": path_joints,
+            "camera": camera, "photo": photo, "gripper": gripper, "objects": objects, "base_target": _read_json(self.root / "D6" / "base_target.json"),
+            "photo_fill": photo_fill(self.image_path(photo), self.image_path("mask")) if photo else None,
+            "path": path, "grasp": grasp, "slot": pick_engine._latest.get("slot"), "places": self.places({})["classes"], "notes": notes,
+            "grip_at": pick_engine.GRIP_AT, "release_at": pick_engine.RELEASE_AT,  # 경로 재생 때 집고 놓는 경유점 번호
+        }
+
+    def _target_box(self, objects: list[dict], target: dict | None, k: dict, t: np.ndarray) -> dict | None:
+        """목표 물체의 bbox(베이스 좌표). 목표 상자도 이 크기로 그리게 objects에 넣는다. 마스크가 없으면 넓이로 어림한 상자다."""
+        found = next((o for o in objects if o["target"]), None)
+        if found is None or target is None:
+            return None
+        base = _read_json(self.root / "D6" / "base_target.json") or {}
+        is_round = "yaw_base_deg" in base and base["yaw_base_deg"] is None  # D6가 둥근 물체로 봤다
+        box = grasp_view.target_box(self.image_path("mask"), k, t, target.get("z_top_mm") or target["z_mm"], is_round) or {
+            "x_mm": found["x_mm"], "y_mm": found["y_mm"], "long_mm": found["size_mm"] * 1.4, "short_mm": found["size_mm"] * 0.7, "yaw_deg": found["yaw_deg"], "round": is_round,
+        }
+        found.update({key: box[key] for key in ("x_mm", "y_mm", "yaw_deg", "long_mm", "short_mm", "round")})
+        return box
+
+    def _twin_grasp(self, box: dict | None, gripper: dict | None) -> dict | None:
+        """마지막 경로의 2번과 5번에서 세 턱이 내려갈 곳과 닿을 곳. 경로나 물체, 그리퍼가 없으면 None."""
+        p = pick_engine._latest
+        if not p or box is None or gripper is None:
+            return None
+        others = [(c["x_mm"], c["y_mm"]) for c in self.places({})["classes"] if c["used"] and c["key"] != p["slot"]["key"]]
+        poses = [pose for _, pose, _ in p["path"]]
+        return grasp_view.grasp(poses[pick_engine.GRIP_AT - 1], poses[pick_engine.RELEASE_AT - 1], p["raw"], p["target"], box, gripper, others)
+
+    def _twin_joints(self, limits, poses: list, notes: list[str]) -> tuple[list | None, list]:
+        """화면 속 HCR-3A(D3 robot_view.py)의 관절값: 촬영 대기 자세, 경유점마다. 그릴 수 없으면 None·[]와 이유 한 줄."""
+        home, joints, why = pick_engine.reach(self.root, self.real, limits, poses)
+        if home is None:
+            notes.append(why or "화면 속 로봇을 촬영 대기 자세로 놓지 못했습니다(자세가 없거나 팔이 닿지 않음).")
+            return None, []
+        if why:
+            notes.append(f"화면 속 {why}. 움직임은 경유점 {len(joints)}까지만 보여 줍니다.")
+        return home, joints
+
+    def twin_robot(self, _body: dict) -> dict:
+        """화면 속 HCR-3A 모양(D3 robot_model/hcr3a.npz): DH 표와 링크 7개의 꼭짓점·삼각형(링크 좌표, mm). 화면이 처음 한 번 받는다."""
+        path = self.root / "D3" / "robot_model" / "hcr3a.npz"
+        if not path.exists():
+            raise Reply("D3/robot_model/hcr3a.npz가 없습니다. 강사에게 D3 폴더를 다시 받으세요.")
+        data = np.load(path)
+        links = [{"v": data[f"v{i}"].round(1).ravel().tolist(), "f": data[f"f{i}"].ravel().tolist()} for i in range(7)]
+        return {"ok": True, "dh": data["dh"].tolist(), "links": links}
+
+    # ---------- 그림 ----------
+
+    def image_path(self, name: str) -> Path | None:
+        sample = "" if self.real else "sample"
+        folder = self.root / "D5" / "captures" / sample
+        files = {"target": folder / "target.png", "scene": folder / "scene_color.png", "mask": folder / "target_mask.png", "look": self.root / "D9" / "captures" / "look.png"}
+        return files.get(name)
+
+
+GET_ROUTES = {
+    "/api/state": App.state, "/api/readiness": App.check, "/api/places": App.places, "/api/angle": App.angle_state,
+    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot,
+}
+POST_ROUTES = {
+    "/api/prepare": App.prepare, "/api/prepare_all": App.prepare_all, "/api/plan/next": App.plan_next, "/api/prepare_bench": App.prepare_bench, "/api/angle/prepare": App.angle_prepare, "/api/angle/reset": App.angle_reset, "/api/placed": App.check_placed, "/api/execute": App.execute, "/api/home/go": App.go_home,
+    "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
+    "/api/test/gripper": App.test_gripper,
+}
+
+
+class Handler(SimpleHTTPRequestHandler):
+    """정적 파일(app/)과 /api/. 다른 사이트에서 보낸 요청(로봇을 움직일 수 있다)은 Host·Origin·Content-Type으로 막는다."""
+
+    app: App
+    extensions_map: ClassVar[dict[str, str]] = {**SimpleHTTPRequestHandler.extensions_map, ".js": "text/javascript"}  # Windows 레지스트리가 .js를 text/plain으로 주면 모듈 스크립트가 안 열린다
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, directory=str(APP_DIR), **kwargs)
+
+    def log_message(self, format: str, *args) -> None:  # 요청마다 찍는 줄은 터미널을 덮는다
+        return
+
+    def end_headers(self) -> None:
+        if not getattr(self, "path", "/").startswith("/api/"):  # 저장소를 새로 받은 뒤 브라우저가 기억한 옛 app.js를 쓰지 않게 매번 바뀌었는지 묻게 한다
+            self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
+
+    def _send(self, status: int, data: dict) -> None:
+        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _local_host(self) -> bool:
+        port = self.server.server_address[1]
+        return self.headers.get("Host", "") in (f"{HOST}:{port}", f"localhost:{port}")
+
+    def _same_origin(self) -> bool:
+        origin = self.headers.get("Origin")
+        return origin is None or origin == f"http://{self.headers.get('Host', '')}"
+
+    def _call(self, func, body: dict, locked: bool) -> None:
+        if locked and not self.app.lock.acquire(blocking=False):
+            self._send(409, {"ok": False, "reason": BUSY})
+            return
+        reply = None
+        try:
+            reply = (200, func(self.app, body))
+        except Reply as e:
+            reply = (e.status, {"ok": False, "reason": e.reason})
+        except SystemExit as e:  # D6~D8 함수는 학생에게 보일 안내를 SystemExit으로 낸다
+            reply = (200, {"ok": False, "reason": str(e)})
+        finally:
+            if locked:
+                self.app.lock.release()
+            if reply is None:  # 예상 못 한 오류: 화면이 멈추지 않게 원문을 「자세히」로 답하고, 오류는 터미널에도 그대로 찍힌다
+                error = sys.exc_info()[1]
+                reply = (500, {"ok": False, "reason": f"앱 오류가 났습니다. 강사에게 알려 주세요: {error}", "detail": traceback.format_exc()})
+            self._send(*reply)
+
+    def do_GET(self) -> None:
+        if not self._local_host():
+            self._send(403, {"ok": False, "reason": "이 컴퓨터의 주소(127.0.0.1)로만 열 수 있습니다."})
+            return
+        path = urlparse(self.path).path
+        if path in GET_ROUTES:
+            self._call(GET_ROUTES[path], {}, locked=False)
+        elif path.startswith("/api/image/"):
+            self._image(path.rsplit("/", 1)[-1])
+        elif path.startswith("/api/"):
+            self._send(404, {"ok": False, "reason": "없는 주소입니다."})
+        else:
+            super().do_GET()
+
+    def _image(self, name: str) -> None:
+        path = self.app.image_path(name)
+        if path is None or not path.exists():
+            self._send(404, {"ok": False, "reason": "그림이 아직 없습니다."})
+            return
+        data = path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _body(self) -> dict | None:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > BODY_MAX:
+            return None
+        try:
+            data = json.loads(self.rfile.read(length) or b"{}")
+        except ValueError:
+            return None
+        return data if isinstance(data, dict) else None
+
+    def do_POST(self) -> None:
+        json_type = self.headers.get("Content-Type", "").split(";")[0].strip() == "application/json"
+        if not (self._local_host() and self._same_origin() and json_type):
+            self._send(403, {"ok": False, "reason": "이 앱 화면에서 보낸 요청만 받습니다."})
+            return
+        func = POST_ROUTES.get(urlparse(self.path).path)
+        if func is None:
+            self._send(404, {"ok": False, "reason": "없는 주소입니다."})
+            return
+        body = self._body()
+        if body is None:
+            self._send(400, {"ok": False, "reason": "요청 내용이 JSON 객체가 아닙니다."})
+            return
+        self._call(func, body, locked=True)
+
+
+def make_server(app: App, port: int = PORT) -> ThreadingHTTPServer:
+    handler = type("BoundHandler", (Handler,), {"app": app})
+    return ThreadingHTTPServer((HOST, port), handler)
+
+
+def use_venv() -> None:
+    """지금 파이썬에 torch가 없고 저장소의 .venv가 있으면 그 파이썬으로 앱을 다시 켠다. 촬영·검출도 앱을 켠 파이썬으로 돌기 때문이다."""
+    venv = ROOT.parent / ".venv"
+    python = venv / "Scripts" / "python.exe"
+    if importlib.util.find_spec("torch") or not python.exists() or Path(sys.prefix).resolve() == venv.resolve():
+        return
+    print(f"이 파이썬에는 torch가 없어 {python}으로 켭니다.", flush=True)
+    child = subprocess.Popen([str(python), str(Path(__file__).resolve()), *sys.argv[1:]])
+    while True:
+        try:
+            sys.exit(child.wait())
+        except KeyboardInterrupt:  # Ctrl+C는 새로 켠 앱도 받는다. 그 앱이 끝날 때까지 기다린다
+            continue
+
+
+def main() -> None:
+    use_venv()
+    args = sys.argv[1:]
+    real, nooffset = "real" in args, "nooffset" in args
+    port = int(args[args.index("--port") + 1]) if "--port" in args else PORT
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    server = make_server(App(ROOT, real, nooffset), port)
+    url = f"http://{HOST}:{server.server_address[1]}/"
+    print(f"D9 시연 앱 — {'실제 장비' if real else '연습'} 모드{', D6 보정 없음(nooffset)' if nooffset else ''}: {url}  (끝내려면 이 창에서 Ctrl+C)")
+    if "--no-browser" not in args:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("앱을 끝냈습니다.")
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()
