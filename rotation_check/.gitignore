@@ -3,10 +3,10 @@ captures/
 *.pt
 *.csv
 # 우리 로봇·카메라에서 잰 값 (장비마다 다르다)
-D5/target.json
-D5/objects.csv
-D6/*.json
-!D6/robot_template.json
-D6/handeye/
-D7/place.json
-D9/calib_board.json
+vision/target.json
+vision/objects.csv
+robot/*.json
+!robot/robot_template.json
+robot/handeye/
+motion/place.json
+main/calib_board.json
