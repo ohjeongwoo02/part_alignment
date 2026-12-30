@@ -1,6 +1,6 @@
 """한 줄로 켜기. python start.py 하나만 치면 시작 화면이 열리고, 거기서 프로그램을 고른다.
 
-- 정렬 앱(rotation_check), 파지 화면(practice_code), 시뮬레이션(simulation)을 연다
+- 정렬 앱(rotation_check)과 파지 화면(practice_code)을 연다
 - 카메라와 로봇은 한 번에 한 프로그램만 쓸 수 있어, 하나가 켜져 있으면 다른 것을 켜지 않는다. 켜진 것을 자동으로 끄지도 않는다(로봇이 움직이는 중일 수 있다)
 - 이 파일은 로봇을 움직이지 않는다. 끝내려면 이 창에서 Ctrl+C
 """
@@ -13,7 +13,7 @@ import sys
 import time
 import urllib.request
 import webbrowser
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT, PORT = Path(__file__).resolve().parent, 8760
@@ -91,18 +91,17 @@ def stop(name: str) -> dict:
     return state()
 
 
-class Reply(SimpleHTTPRequestHandler):
-    def __init__(self, *args) -> None:
-        super().__init__(*args, directory=str(ROOT / "simulation"))
-
+class Reply(BaseHTTPRequestHandler):
     def _mine(self) -> bool:  # 다른 사이트가 이 주소로 보내는 요청은 받지 않는다
         host = self.headers.get("Host")
         return host in (f"127.0.0.1:{PORT}", f"localhost:{PORT}") and self.headers.get("Origin") in (None, f"http://{host}")
 
     def _json(self, data: dict) -> None:
-        body = json.dumps(data, ensure_ascii=False).encode()
+        self._send("application/json", json.dumps(data, ensure_ascii=False).encode())
+
+    def _send(self, kind: str, body: bytes) -> None:
         self.send_response(200)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", f"{kind}; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -112,7 +111,9 @@ class Reply(SimpleHTTPRequestHandler):
             return self.send_error(403)
         if self.path == "/api":
             return self._json(state())
-        super().do_GET()
+        if self.path == "/":
+            return self._send("text/html", (ROOT / "start.html").read_bytes())
+        self.send_error(404)
 
     def do_POST(self) -> None:
         if not self._mine():
