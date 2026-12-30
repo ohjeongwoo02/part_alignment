@@ -3,7 +3,7 @@
   shoot   촬영 대기 자세에서 한 장 찍어 부품을 모두 찾고, 등록한 특이점이 있으면 바로 잰다. 로봇은 움직이지 않는다
   pick    사진에서 누른 면을 특이점으로 등록하고 같은 사진의 부품을 모두 잰다
   plan    잰 부품을 집어 돌려 놓는 경로를 만들고 검사한다. 로봇은 움직이지 않는다
-  run     **로봇이 움직인다.** 잰 부품을 먼저 모두 놓는 위치로 옮기고, 못 잰 부품은 하나씩 카메라를 수직 위로 옮겨 다시 찍은 뒤 재어지면 옮긴다. 다 옮기면 촬영 대기 자세로 돌아와 다시 찍어 놓인 각도를 확인한다
+  run     **로봇이 움직인다.** 잰 부품을 먼저 모두 놓는 위치로 옮기고, 못 잰 부품은 하나씩 카메라를 수직 위로 옮겨 다시 찍은 뒤 재어지면 옮긴다. 부품을 놓을 때마다 카메라를 그 부품 바로 위로 옮겨 다시 찍어 놓인 각도를 확인하고, 못 잰 것만 촬영 대기 자세에서 한 번 더 찍는다
 - 놓을 각도는 특이점을 등록한 사진에서 그 특이점이 향하던 각도(reg["dir"])다
 - 이동·검사는 robot/robot_io.py, 그리퍼는 gripper/gripper_io.py, 턱 자리 검사는 gripper/grasp_check.py를 그대로 쓴다. 높이와 속도는 pick_engine과 같다
 - 화면의 좌표와 각도는 모두 사진 기준이다. 로봇에 보낼 때만 robot/grip_fix.json(사진과 로봇 좌표의 어긋남, 그리퍼 치우침)으로 바꾼다. 이때 offset.json은 쓰지 않는다
@@ -560,6 +560,19 @@ class Tray:
                 if not gripper.settled(w["gio"].GRIP_WAIT_S):
                     raise io.SafetyError("그리퍼가 여닫는 시간을 다 기다리지 못했습니다.")
 
+            def look_placed(i: int, slot: int, up) -> None:
+                """놓고 곧게 올라온 자리(up)에서는 그리퍼가 부품을 가린다. 카메라가 부품 바로 위에 오게 옆으로 비켜 찍는다."""
+                spot = self._best_spot(w, {"mid": self._slot_xy(w["place"], slot), "top": self.scene["parts"][i]["top"]})
+                if spot is None:
+                    return  # 촬영 대기 자세에서 확인한다
+                tip, joints = spot
+                with self._step(f"{i + 1}번: 카메라를 놓은 부품 바로 위로 이동"):
+                    io.move_to(robot, limits, tip, pick_engine._turn_speed(w["mp"].TRAVEL_MM_S, up, tip))
+                    flange = pick_engine._settled_pose(robot, io.to_flange(limits, tip))
+                if flange is None:
+                    raise io.SafetyError("로봇이 보고한 자세가 찍을 자리와 다릅니다.")
+                self._check_placed(w, [self.results[i]], self._camera_at(w, flange, robot.joints_deg() if self.app.real else joints), True)
+
             def carry() -> None:
                 """지금 집을 수 있는 부품을 모두 옮긴다."""
                 nonlocal moved
@@ -579,6 +592,7 @@ class Tray:
                                 switch(False)
                             self.results[i] |= {"slot": slot + 1}
                             self._fake_move(i, slot, step["turn"], w["place"])
+                    look_placed(i, slot, step["path"][-1][1])
                     self._draw()
 
             with self._step("그리퍼 벌리기"):
@@ -607,7 +621,8 @@ class Tray:
                 carry()
             with self._step("촬영 대기 자세로 복귀"):
                 io.move_home(robot, limits, xy_free=True)  # 마지막 자리는 놓을 칸 위일 수 있다. 방금 경로 검사를 통과한 자리다
-            self._check_placed(w)
+            if left := [q for q in self.results if q.get("slot") and (q.get("check") or {}).get("deg") is None]:
+                self._check_placed(w, left, self.app._camera()[1], False)  # 바로 위에서 못 잰 것만 한 번 더 찍는다
         except (io.SafetyError, SystemExit) as e:
             if held:
                 todo = "부품을 잡은 채 멈췄습니다. 펜던트로 끝단을 작업대 가까이 내린 뒤 I/O 화면에서 그리퍼를 열어 부품을 치우고, 끝단을 올리세요."
@@ -641,17 +656,16 @@ class Tray:
         finally:
             vars(g).update(old)
 
-    def _check_placed(self, w: dict) -> None:
-        """촬영 대기 자세에서 다시 찍어 놓인 부품마다 각도와 자리를 확인한다. 등록할 때와 같은 자리에서 찍으므로 바로 비교할 수 있다. 실패해도 이유만 남긴다."""
-        placed = [r for r in self.results if r.get("slot")]
-        if not placed:
-            return
+    def _check_placed(self, w: dict, placed: list[dict], t: np.ndarray, over: bool) -> None:
+        """다시 찍어 놓인 부품마다 각도와 자리를 확인한다. t는 찍는 자리의 카메라 → 사진 좌표, over는 부품 바로 위에서 찍는지. 실패해도 이유만 남긴다."""
+        where = "부품 바로 위" if over else "촬영 대기 자세"
         try:
-            k, t = self.app._camera()
-            with self._step("놓은 뒤 촬영"):
+            with self._step(f"놓은 뒤 촬영({where})"):
                 color, depth = self._photo(t)
             with self._step("놓은 뒤 각도 확인"):
-                scene = tray_angle.find_parts(depth, k, t)
+                scene = tray_angle.find_parts(depth, w["k"], t)
+                if over and abs(scene["table_z"] - self.scene["table_z"]) > angle_check.TABLE_TOL_MM:
+                    raise ValueError(f"작업대 높이가 처음 사진과 {scene['table_z'] - self.scene['table_z']:+.0f} mm 달라 카메라 자리를 믿을 수 없습니다")
                 found = [tray_angle.measure(self.reg, q) for q in scene["parts"]]
                 for r in placed:
                     x, y = self._slot_xy(w["place"], r["slot"] - 1)
@@ -663,7 +677,7 @@ class Tray:
                     elif m["deg"] is None:
                         r["check"] = {"deg": None, "why": m["why"]}
                     else:
-                        r["check"] = {"deg": m["deg"], "off": float(tray_angle.wrap(m["deg"] - self.reg["dir"], self.reg["period"])), "dist": dist, "why": ""}
+                        r["check"] = {"deg": m["deg"], "off": float(tray_angle.wrap(m["deg"] - self.reg["dir"], self.reg["period"])), "dist": dist, "why": "", "where": where}
                 cv2.imencode(".png", tray_angle.draw(color, scene, found))[1].tofile(self.app.image_path("tray_after"))
                 self.after = True
         except (SystemExit, OSError, ValueError, cv2.error) as e:
