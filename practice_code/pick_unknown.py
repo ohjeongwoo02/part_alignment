@@ -319,7 +319,7 @@ def plan_at(eye: Eye, limits, part: dict, offset: tuple[float, float], tip_up: f
     wrists = {round(home_rz + turn_deg(home_rz, part["deg"] + j + fine - JAW0_DEG + turn / 2) - turn / 2, 6)
               for j in angles for fine in (-2, -1, 0, 1, 2)}
     reason = "손목 회전 범위 안에 후보가 없습니다."
-    floor_z = eye.table_z(part["x"], part["y"])
+    floor_z = eye.under(part["x"], part["y"])
     part_at_height = dict(part, tip_base_z=floor_z + tip_up)
     groups = {}
     for wrist in sorted(wrists if keep_rz is None else [keep_rz]):
@@ -378,7 +378,7 @@ def build_job(eye, limits, part, offset, tip_up, best):
     dx, dy, a = gx - part["x"], gy - part["y"], math.radians(turn)
     place = PLACE_XY[0] + dx * math.cos(a) - dy * math.sin(a), PLACE_XY[1] + dx * math.sin(a) + dy * math.cos(a)
     pick, place = aim((gx + offset[0], gy + offset[1]), rz_pick), aim(place, rz_place)
-    z_pick = eye.table_z(part["x"], part["y"]) + tip_up
+    z_pick = eye.under(part["x"], part["y"]) + tip_up
     z_place = eye.table_z(PLACE_XY[0] - offset[0], PLACE_XY[1] - offset[1]) + tip_up + PLACE_GAP
     if SAFE_Z < max(z_pick, z_place) + 30:
         raise Stop(f"SAFE_Z가 낮습니다. {max(z_pick, z_place) + 30:.0f} 이상으로 올리세요.")
@@ -407,7 +407,7 @@ def plan_over(eye: Eye, part: dict, job: dict, offset: tuple[float, float]) -> l
     """최적 파지 중심 위 OVER_MM에 그리퍼를 세우는 경유점. 여닫지 않는다."""
     gx, gy = job["grip"]
     x, y = aim((gx + offset[0], gy + offset[1]), job["rz"][0])
-    low = dataclasses.replace(job["steps"][0][1], x_mm=x, y_mm=y, z_mm=eye.table_z(part["x"], part["y"]) + part["top"] + OVER_MM)
+    low = dataclasses.replace(job["steps"][0][1], x_mm=x, y_mm=y, z_mm=eye.under(part["x"], part["y"]) + part["top"] + OVER_MM)
     if low.z_mm > SAFE_Z:
         raise Stop("SAFE_Z가 상부 접근 높이보다 낮습니다.")
     high = dataclasses.replace(low, z_mm=SAFE_Z)
@@ -504,7 +504,7 @@ def keep_shot(shot: tuple | None, name: str, when: str) -> None:
 
 def save_photo(color: np.ndarray, eye: Eye, part: dict, job: dict) -> Path:
     """부품 방향(빨강), 목표 방향(흰색), 턱 자리(노랑)를 그린다."""
-    out, z = color.copy(), eye.table_z(part["x"], part["y"]) + part["body"]
+    out, z = color.copy(), eye.under(part["x"], part["y"]) + part["body"]
 
     def px(x, y):
         return eye.to_pixel(x, y, z)
@@ -537,7 +537,7 @@ def demo_unknown() -> None:
     x, y = x + 285, y - 170
     thing = dict(x=285., y=-170., px=x[target], py=y[target], h=z[target] - floor,
                  at=np.nonzero(target), edge=False)
-    eye = SimpleNamespace(find=lambda depth: [thing], table_z=lambda x, y: floor,
+    eye = SimpleNamespace(find=lambda depth: [thing], table_z=lambda x, y: floor, under=lambda x, y: floor,
                           to_base=lambda depth: (x, y, z))
     limits = robot_io.load_limits(CODE / "D6" / "robot.json")
     part = look(eye, "unknown", z, (0, 0))

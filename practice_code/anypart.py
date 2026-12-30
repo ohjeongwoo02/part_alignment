@@ -47,6 +47,10 @@ def turned(ref: np.ndarray, deg: float, dx: float, dy: float) -> np.ndarray:
     return cv2.warpAffine(ref, m, ref.shape[::-1], flags=cv2.INTER_LINEAR)
 
 
+def soft(m: np.ndarray) -> np.ndarray:
+    return cv2.GaussianBlur(m, (0, 0), 1.2)
+
+
 def visible(x: np.ndarray, y: np.ndarray) -> np.ndarray:
     """사진에 점이 찍힌 칸. 부품 몸통에 가려 안 찍힌 칸은 False다. x, y는 부품과 둘레 바닥의 모든 점."""
     out = np.zeros((2 * HALF, 2 * HALF), np.uint8)
@@ -67,37 +71,47 @@ def cost(seen: np.ndarray, ref: np.ndarray, deg: float, dx: float = 0.0, dy: flo
     return float(np.minimum(np.abs(seen - r)[on], FULL_MM).mean() / FULL_MM)
 
 
-RADIUS = np.hypot(*(np.mgrid[0:2 * HALF, 0:2 * HALF] - HALF)).astype(int)
+RINGS = np.arange(4.0, 45.0, 1.0)  # 각도를 다듬을 때 읽는 원의 반지름(mm)
+STEPS = 1440                       # 한 바퀴를 나누는 수 (0.25°)
+SPIN = np.arange(STEPS) * 2 * math.pi / STEPS
 
 
-def feature(m: np.ndarray) -> np.ndarray:
-    """칸마다 방향을 알려 주는 정도(0~1). 같은 거리의 다른 칸들과 높이가 다를수록 크다. 홈, 단자대, 모서리가 크고 둥근 몸통은 0이다."""
-    ring = np.zeros(RADIUS.max() + 1, np.float32)
-    for k in range(HALF):
-        ring[k] = np.median(m[RADIUS == k])
-    return np.minimum(np.abs(m - ring[RADIUS]), FULL_MM) / FULL_MM
-
-
-def feature_cost(seen: np.ndarray, seen_w: np.ndarray, ref: np.ndarray, ref_w: np.ndarray, deg: float, dx: float, dy: float, known: np.ndarray | None = None) -> float:
-    """cost와 같지만 방향을 알려 주는 칸을 무겁게 본다. 각도를 잘게 맞출 때 쓴다."""
-    r, w = turned(ref, deg, dx, dy), np.maximum(turned(ref_w, deg, dx, dy), seen_w)
-    if known is not None:
-        w = w * known
-    return float((np.minimum(np.abs(seen - r), FULL_MM) * w).sum() / (w.sum() * FULL_MM + 1e-6))
+def rings(m: np.ndarray, dx: float, dy: float) -> np.ndarray:
+    """(dx, dy) mm를 중심으로 원둘레를 따라 읽은 값. 행이 반지름, 열이 각도다. 어느 각도나 같은 방법으로 읽어 한쪽으로 끌리지 않는다."""
+    x = HALF + (dx + RINGS[:, None] * np.cos(SPIN)) / CELL_MM
+    y = HALF + (dy + RINGS[:, None] * np.sin(SPIN)) / CELL_MM
+    return cv2.remap(m.astype(np.float32), x.astype(np.float32), y.astype(np.float32), cv2.INTER_LINEAR)
 
 
 def sharpen(seen: np.ndarray, ref: np.ndarray, deg: float, dx: float, dy: float, known: np.ndarray | None = None) -> float:
-    """가운데는 두고 각도만 다시 잰다. fit이 찾은 각도 둘레 ±9°만 본다."""
-    sw, rw = feature(turned(seen, 0, -dx, -dy)), feature(ref)
-    sw = turned(sw, 0, dx, dy)
-    f = lambda d: feature_cost(seen, sw, ref, rw, d, dx, dy, known)
-    best = min(np.arange(deg - 9, deg + 9.01, 1.5), key=f)
-    around = np.arange(best - 6, best + 6.01, 0.25)
-    v = np.array([f(d) for d in around])
-    k = int(v.argmin())
-    a, b = max(0, k - 8), min(len(v), k + 9)  # 가장 낮은 곳 둘레 ±2°에 포물선을 맞춘다
-    c2, c1, _ = np.polyfit(around[a:b] - around[k], v[a:b], 2)
-    return float(around[k] + (np.clip(-c1 / (2 * c2), -1, 1) if c2 > 1e-6 else 0))
+    """fit이 찾은 각도 둘레 ±9°에서 각도만 잘게 다시 잰다.
+
+    같은 원 위의 높이끼리만 비교하고, 원마다 높이가 많이 바뀌는 곳(홈, 단자대, 모서리)을 무겁게 본다. 둥근 몸통은 어느 각도나 같아 무게가 거의 없다.
+    """
+    seen, ref = soft(seen), soft(ref)
+    r = rings(ref, 0, 0)
+    weight = np.minimum(np.abs(r - np.median(r, axis=1, keepdims=True)), FULL_MM) / FULL_MM
+    weight = cv2.dilate(weight, np.ones((1, 25), np.uint8)) * RINGS[:, None]  # 바뀌는 곳의 바로 옆(±3°)까지 본다. 바깥 원일수록 각도를 잘 알려 준다
+    level = np.median(r, axis=1)  # 둥근 테두리에 걸친 원은 뺀다. 칸의 계단 무늬가 90°마다 똑같아 그쪽으로 끌린다(12/30)
+    weight[np.maximum(np.abs(np.gradient(level)) * 2, np.abs(np.diff(level, prepend=level[0]))) > 2] = 0
+    if not weight.any():
+        return deg
+    mask = np.ones(seen.shape, np.float32) if known is None else known.astype(np.float32)
+    shifts = np.arange(round((deg - 9) * STEPS / 360), round((deg + 9) * STEPS / 360) + 1)
+
+    row, col = np.nonzero(weight > 0.1 * weight.max())  # 방향을 알려 주는 점만 비교한다
+    height, heavy, turn = r[row, col], weight[row, col], (col[None, :] + shifts[:, None]) % STEPS
+
+    def curve(x: float, y: float) -> np.ndarray:
+        a, m = rings(seen, x, y), rings(mask, x, y) > 0.99
+        w = heavy * m[row, turn]
+        return (np.minimum(np.abs(a[row, turn] - height), FULL_MM) * w).sum(1) / (w.sum(1) + 1e-6)
+
+    best = curve(dx, dy)  # 가운데는 fit이 몸통 전체로 맞춘 것을 그대로 쓴다. 단자대만 보고 옮기면 각도와 헷갈린다
+    k = int(best.argmin())
+    a, b = max(0, k - 6), min(len(best), k + 7)  # 가장 낮은 곳 둘레 ±1.5°에 포물선을 맞춘다
+    c2, c1, _ = np.polyfit(np.arange(a, b) - k, best[a:b], 2)
+    return float((shifts[k] + (np.clip(-c1 / (2 * c2), -4, 4) if c2 > 1e-9 else 0)) * 360 / STEPS)
 
 
 def versus(seen: np.ndarray, ref: np.ndarray, a: tuple, b: tuple, known: np.ndarray | None) -> float:
@@ -121,9 +135,8 @@ def fit(seen: np.ndarray, ref: np.ndarray, period: float = 360, known: np.ndarra
         if all(abs((d - s + 180) % 360 - 180) > 12 for s in starts):
             starts.append(d)
     # 네모난 부품은 90°씩 돌린 자리가 다 비슷하므로, 가장 좋은 자리에서 90°씩 돌린 곳도 꼭 본다
-    ends = []
-    for d in dict.fromkeys([*starts[:4], *((rough[0][1] + q) % 360 for q in (90, 180, 270))]):
-        now, at, step = cost(seen, ref, d, known=known), [float(d), 0.0, 0.0], [3.0, 1.0, 1.0]
+    def down(d: float, dx: float = 0.0, dy: float = 0.0) -> tuple:
+        now, at, step = cost(seen, ref, d, dx, dy, known=known), [float(d), dx, dy], [3.0, 1.0, 1.0]
         while step[0] > 0.05:
             better = False
             for k in range(3):
@@ -135,12 +148,22 @@ def fit(seen: np.ndarray, ref: np.ndarray, period: float = 360, known: np.ndarra
                         now, at, better = c, try_at, True
             if not better:
                 step = [v / 2 for v in step]
-        ends.append((now, *at))
+        return now, *at
+
+    ends = [down(d) for d in dict.fromkeys([*starts[:4], *((rough[0][1] + q) % 360 for q in (90, 180, 270))])]
+    # 자리가 몇 mm 어긋난 채 멈춘 방향이 있으면 엉뚱한 방향이 이긴다(12/30, 사진 끝의 모터를 90° 틀리게 읽었다). 네 방향 모두 둘레 ±3 mm를 훑고 다시 찾는다
+    if min(ends)[0] < COST_MAX + 0.05:
+        _, d, x, y = min(ends)
+        for q in (0, 90, 180, 270):
+            ends.append(down(*min((cost(seen, ref, d + q, x + i, y + j, known=known), d + q, x + i, y + j) for i in (-3.0, -1.5, 0.0, 1.5, 3.0) for j in (-3.0, -1.5, 0.0, 1.5, 3.0))[1:]))
+        ends = [e for k, e in enumerate(ends) if not any(abs((e[1] - f[1] + 180) % 360 - 180) < 15 and (f[0], j) < (e[0], k) for j, f in enumerate(ends) if j != k)]  # 같은 방향끼리는 가장 잘 맞는 것만 남긴다
     ends = [e for e in ends if e[0] < min(ends)[0] + 0.15]
     far = lambda e, f: abs((e[1] - f[1] + period / 2) % period - period / 2) > 15
     lead = lambda e: min((versus(seen, ref, e, f, known) for f in ends if far(e, f)), default=9.0)
     leads = [lead(e) for e in ends]
     best = max(range(len(ends)), key=lambda i: (round(leads[i], 1), -ends[i][0]))
+    if ends[best][0] > min(ends)[0] + 0.02:  # 앞을 알려 주는 곳만 본 답과 전체를 본 답이 다르다. 모른다고 한다
+        return *ends[best], 0.0
     return *ends[best], leads[best]
 
 
@@ -161,12 +184,14 @@ def recognize(thing: dict, refs: dict[str, dict]) -> dict:
     cx, cy = middle(x, y, h)
     seen = grid(x - cx, y - cy, h)
     known = visible(thing["ax"] - cx, thing["ay"] - cy) if "ax" in thing else None
+    clear = None if known is None else cv2.erode(known.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
     found = {}
     for name, ref in refs.items():
         i, j = np.nonzero(ref["map"] > LOW_MM)  # 기준의 가운데와 겹치기 시작할 가운데는 다를 수 있다
         off = np.array([(HALF - j.mean()) * CELL_MM, (HALF - i.mean()) * CELL_MM])
         centred = turned(ref["map"], 0.0, *off)
-        c, deg, dx, dy, lead = fit(seen, centred, ref["period"], known)
+        # 살짝 흐려서 겹쳐 본다. 그대로 겹치면 0°, 90°처럼 칸이 딱 맞는 각도만 또렷해 그쪽으로 끌린다(12/30, 스테이터 83°를 90°로 쟀다)
+        c, deg, dx, dy, lead = fit(soft(seen), soft(centred), ref["period"], clear)
         if c < COST_MAX:
             deg = sharpen(seen, centred, deg, dx, dy, known)
         a = math.radians(deg)
@@ -179,7 +204,7 @@ def recognize(thing: dict, refs: dict[str, dict]) -> dict:
     if len(order) > 1 and found[order[1]]["cost"] - found[order[0]]["cost"] < GAP_MIN:
         return {"why": f"어느 부품인지 뚜렷하지 않습니다. 겹쳐 본 차이: {table}", "table": table}
     if found[order[0]]["lead"] < TURN_GAP_MM:
-        return {"why": f"{order[0]}인 것은 알겠지만 어느 쪽이 앞인지 뚜렷하지 않습니다. 앞을 알려 주는 곳(커넥터, 단자대)이 가려졌을 수 있습니다. 사진 가운데 쪽으로 옮기세요.", "table": table}
+        return {"why": f"{order[0]}인 것은 알겠지만 어느 쪽이 앞인지 뚜렷하지 않습니다. 앞을 알려 주는 곳(커넥터, 단자대)이 가려졌을 수 있습니다. 사진 가운데 쪽으로 옮기세요.", "table": table, "name": order[0], **found[order[0]]}
     return {"name": order[0], **found[order[0]], "table": table, "why": ""}
 
 

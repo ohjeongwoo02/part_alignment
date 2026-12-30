@@ -63,7 +63,7 @@ class World:
         depth = self.floor.astype(float).copy()
         color = np.full((*depth.shape, 3), (178, 172, 165), np.uint8)
         for o in self.items:
-            u0, v0 = cam.to_pixel(o["x"], o["y"], cam.table_z(o["x"], o["y"]) + 15)
+            u0, v0 = cam.to_pixel(o["x"], o["y"], cam.under(o["x"], o["y"]) + 15)
             w = 160 if o["kind"] in ("eraser", "motor") else 130
             us, vs = np.arange(max(0, u0 - w), min(depth.shape[1], u0 + w)), np.arange(max(0, v0 - w), min(depth.shape[0], v0 + w))
             if not (us.size and vs.size):
@@ -72,7 +72,7 @@ class World:
             ray = np.stack([(u - k["cx"]) / k["fx"], (v - k["cy"]) / k["fy"], np.ones(u.shape)], -1) @ t[:3, :3].T  # 깊이 1 mm당 움직임
             hit = np.full(u.shape, np.nan)
             c, s = math.cos(math.radians(o["deg"])), math.sin(math.radians(o["deg"]))
-            top = cam.table_z(o["x"], o["y"])
+            top = cam.under(o["x"], o["y"])
             for level in np.arange(51.0, 0.4, -0.25):  # 위에서부터 내려가며 처음 닿는 높이를 찾는다
                 d = (top + level - t[2, 3]) / ray[..., 2]
                 x, y = t[0, 3] + d * ray[..., 0] - o["x"], t[1, 3] + d * ray[..., 1] - o["y"]
