@@ -82,18 +82,6 @@ python tray_angle.py                  # 각도 계산 자체 점검
 
 결과와 중간에 멈춘 이유는 `main/tray_angles.csv`, 단계별 시간은 `main/tray_times.csv`에 쌓인다. 등록한 특이점은 `main/parts/`, 놓는 위치는 `main/tray_place.json`에 저장된다.
 
-## 각도기 용지 붙이기
-
-`../protractor/protractor_A4.pdf`를 100%로 인쇄해 집는 자리와 놓는 자리에 붙일 때 쓴다. 카메라 화면을 보면서 어느 쪽으로 몇 mm 옮기고 몇 도 돌릴지 알려 준다. **로봇은 움직이지 않는다.** 촬영 대기 자세가 아니면 안내하지 않는다.
-
-```
-cd main
-python paper_live.py          # http://127.0.0.1:8770
-python paper_live.py test     # 카메라 없이 자체 점검
-```
-
-놓는 자리는 「여러 부품 정렬」에 저장한 1번 칸이고, 집는 자리는 `paper_live.py`의 `PICK`이다. 2 mm, 1° 안이면 맞은 것으로 본다. 켜져 있는 동안 다른 앱은 카메라를 쓸 수 없으므로, 다 붙이면 화면의 「끝내기」를 누른다.
-
 ## 알고리즘 비교
 
 둥근 부품과 네모난 부품 모두 같은 명령으로 비교한다. 점군 맞추기(ICP)까지 보려면 `pip install open3d`가 필요하고, 없으면 그것만 빠진다.
