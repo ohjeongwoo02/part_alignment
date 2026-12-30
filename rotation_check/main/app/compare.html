@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>커플링 각도 비교</title>
+  <link rel="stylesheet" href="app.css">
+  <style>
+    main { max-width: 1400px; margin: 0 auto; padding: 1.5rem; display: grid; gap: 1.5rem; }
+    .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 1.5rem; align-items: start; }
+    .cols > *, main > * { min-width: 0; }
+    .field { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin: 0 0 1rem; }
+    .field input { font: inherit; padding: 0.45rem 0.6rem; border: 1px solid var(--ink-2); border-radius: 6px; width: 7rem; }
+    #photo { width: 100%; display: block; border-radius: 6px; }
+    td.num, th.num { text-align: right; }
+    td.turn { font-weight: 700; }
+    tr.mine td { background: #e8f3ee; font-weight: 700; }
+    .bar a { color: var(--shell-ink); }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <header class="bar"><div class="bar-title"><h1>커플링 각도 비교</h1><span id="mode" class="mode">모드 확인 중</span></div><p class="bar-summary"><a href="tray.html">여러 부품 정렬로 가기</a></p></header>
+  <main>
+    <div id="notice" class="notice" role="status" hidden></div>
+    <div class="cols">
+      <section class="panel">
+        <h2>1. 놓아야 하는 상태</h2>
+        <p id="ref">아직 찍지 않았습니다.</p>
+        <button type="button" id="shoot-ref" class="btn">홈 90°로 놓고 기준 찍기</button>
+        <p class="hint">커플링 하나만 사진 가운데에, 홈이 각도기 90°를 향하게 두세요. 한 번 찍으면 다음에도 씁니다.</p>
+      </section>
+      <section class="panel">
+        <h2>2. 지금 상태</h2>
+        <p class="field" id="true-row"><label for="true">각도기로 읽은 각도(선택)</label><input id="true" inputmode="decimal" placeholder="예: 35">°</p>
+        <button type="button" id="shoot" class="btn btn-primary">찍고 모두 비교</button>
+        <p class="hint">각도기 값을 넣으면 방법마다 오차도 나옵니다. 위치를 바꿔 여러 번 찍으면 4번 표에 쌓입니다. 이때 각도기 용지는 방향을 그대로 두고 부품과 함께 옮기세요(책상에 붙인 자를 따라 밀면 됩니다). 로봇은 움직이지 않습니다.</p>
+      </section>
+    </div>
+    <section class="panel" id="result" hidden>
+      <h2>3. 비교 결과</h2>
+      <p id="summary"></p>
+      <div class="table-wrap"><table><thead><tr><th>방법</th><th class="num">지금 각도</th><th class="num">돌릴 각도</th><th class="num">계산 시간</th><th class="num">촬영부터 전체</th><th class="num">오차</th></tr></thead><tbody id="rows"></tbody></table></div>
+      <p class="hint">각도는 각도기 눈금입니다(사진 오른쪽이 0°, 반시계가 +). 홈은 180° 돌려도 같아 0~180°로 적습니다. 계산 시간은 5번 돌린 중앙값입니다. 촬영과 부품 찾기는 한 번만 하고 모든 방법이 함께 씁니다.</p>
+    </section>
+    <section class="panel" id="many" hidden>
+      <h2>4. 위치별 정확도</h2>
+      <p id="many-note"></p>
+      <div class="table-wrap"><table><thead><tr><th>방법</th><th class="num">평균 오차</th><th class="num">최대 오차</th><th class="num">못 잼</th><th class="num">계산 시간</th></tr></thead><tbody id="stats"></tbody></table></div>
+      <h3>찍은 위치마다</h3>
+      <div class="table-wrap"><table><thead><tr><th>번호</th><th class="num">X</th><th class="num">Y</th><th class="num">실제 각도</th><th class="num">지금 앱 오차</th><th class="num">원둘레 높이 비교 오차</th></tr></thead><tbody id="spots"></tbody></table></div>
+      <p class="hint">기준을 새로 찍거나 앱을 다시 켜면 이 표는 비워집니다. 실제 장비 기록은 results/coupling_compare.csv에 남습니다.</p>
+    </section>
+    <section class="panel" id="photo-box" hidden><h2>찍은 사진</h2><img id="photo" alt="찍은 커플링. 노란 화살표가 지금 홈 방향, 초록 선이 목표 90°"><p class="hint">노란 화살표가 지금 홈 방향(지금 앱의 방법), 초록 선이 목표 90°입니다.</p></section>
+  </main>
+  <script type="module" src="compare.js"></script>
+</body>
+</html>

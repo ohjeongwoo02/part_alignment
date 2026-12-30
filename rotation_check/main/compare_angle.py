@@ -1,6 +1,6 @@
 """회전각을 재는 알고리즘 7가지를 같은 사진으로 돌려 각도, 오차, 걸린 시간을 비교한다. 둥근 부품과 네모난 부품에 모두 쓴다.
 
-실행: python compare_angle.py                          가상 부품 5종으로 비교한다. 카메라가 없어도 된다
+실행: python compare_angle.py                          가상 부품 7종으로 비교한다. 카메라가 없어도 된다
       python compare_angle.py demo 고정자 스텝모터     고른 가상 부품만 비교한다
       python compare_angle.py shoot                    실제 카메라로 찍으며 비교한다. 로봇에는 접속하지 않는다
       python compare_angle.py files 기준.tiff 새.tiff   찍어 둔 깊이 사진 2장을 비교한다
@@ -319,7 +319,7 @@ def icp_measure(ref, new):
 ALGOS = {
     "원둘레 높이 비교": (ring_ready, ring_measure),
     "드래그 특이점": (pick_ready, pick_measure),
-    "긴 변(지금 앱)": (rect_ready, rect_measure),
+    "긴 변(예전 지우개)": (rect_ready, rect_measure),
     "높이 모멘트": (moment_axis, moment_measure),
     "돌려 가며 겹치기": (lambda ref: ref, spin_measure),
     "극좌표 위상 상관": (polar_image, phase_measure),
@@ -481,6 +481,12 @@ def shape(name: str, x: np.ndarray, y: np.ndarray) -> np.ndarray:
         h[r <= 11], h[r <= 2.5] = 36, 50
         h[(x > 20) & (x < 26) & (np.abs(y) < 8)] = 10
         return h
+    if name == "물결블록":  # 윗면이 옆에서 볼 때 S자(높이 17~27). 0° 쪽이 높다
+        return np.where((np.abs(x) <= 20) & (np.abs(y) <= 20), 22 + 5 * np.sin(np.pi * x / 20), 0.0)
+    if name == "S자블록":  # 윤곽이 위에서 볼 때 S자. 윗면은 평평하다
+        return np.where((np.abs(x) <= 22) & (np.abs(y - 10 * np.sin(np.pi * x / 22)) <= 7), 25.0, 0.0)
+    if name == "경사블록":  # 40×40×30에서 0° 쪽 윗모서리를 45°로 깎은 것
+        return np.where((np.abs(x) <= 20) & (np.abs(y) <= 20), np.minimum(30.0, 34.0 - x), 0.0)
     h = np.where((np.abs(x) <= 30) & (np.abs(y) <= 10), 20.0, 0.0)
     if name == "직육면체+홈":
         h[(h > 0) & (x > 16) & (x < 24)] = 12
@@ -507,7 +513,7 @@ def fake_depth(name: str, deg: float, xy: tuple[float, float], k: dict, rng, hig
 
 
 # 이름: (구분할 범위, 고를 특이점의 [중심까지 거리, 네모 반쪽] mm. 특이점은 모두 0° 쪽에 있다)
-PARTS = {"디스크": (180, 14, 5), "고정자": (360, 16, 7), "직육면체": (180, 27, 7), "직육면체+홈": (360, 20, 6), "스텝모터": (360, 23, 6)}
+PARTS = {"디스크": (180, 14, 5), "고정자": (360, 16, 7), "직육면체": (180, 27, 7), "직육면체+홈": (360, 20, 6), "스텝모터": (360, 23, 6), "물결블록": (360, 10, 4), "S자블록": (180, 17, 4)}
 
 
 def summary(every: list[list[dict]]) -> None:
