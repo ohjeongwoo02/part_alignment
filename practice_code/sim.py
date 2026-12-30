@@ -33,6 +33,8 @@ def height(kind: str, x: np.ndarray, y: np.ndarray) -> np.ndarray:
         h[r < 20] = 30
         h[(r < 20) & (np.abs(y) < 5)] = 22
         h[r < 4] = 0
+    elif kind == "unregistered_sample":  # 참조 형상 없이 잡아 보는 모서리 한쪽이 잘린 블록
+        h[(np.abs(x) <= 27) & (np.abs(y) <= 23) & (x + y < 42)] = 14
     else:  # 모르는 물건: 네모난 나무토막
         h[(np.abs(x) < 24) & (np.abs(y) < 13)] = 20
     return h
