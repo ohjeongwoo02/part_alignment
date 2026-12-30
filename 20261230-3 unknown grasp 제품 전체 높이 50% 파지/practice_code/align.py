@@ -32,7 +32,7 @@ import vision
 
 HERE = Path(__file__).resolve().parent
 # 로봇, 카메라, 그리퍼 파일(D5~D8)이 있는 수업 저장소의 code 폴더. 이 폴더가 수업 저장소의 project 안에 있거나, 수업 저장소(team-robot-lab)와 나란히 있으면 찾는다
-CODE = next((p for p in (HERE.parents[1] / "code", HERE.parents[1] / "team-robot-lab" / "code") if (p / "D6" / "robot_io.py").exists()), None)
+CODE = next((p for p in (HERE.parents[1] / "code", HERE.parents[1] / "team-robot-lab" / "code", HERE.parents[2] / "vision-ai-robot-lab" / "code") if (p / "D6" / "robot_io.py").exists()), None)
 if CODE is None:
     raise SystemExit(f"수업 저장소를 찾지 못했습니다. {HERE.parents[1] / 'team-robot-lab'} 자리에 team-robot-lab 폴더를 두세요.")
 OUT = HERE / "captures"  # .gitignore의 captures/에 걸려 Git에 올라가지 않는다

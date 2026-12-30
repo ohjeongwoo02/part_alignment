@@ -1,9 +1,10 @@
-"""미등록 부품 전용 파지. python pick_unknown.py demo 또는 python pick_unknown.py real"""
+"""미등록 부품 전용 파지. python pick_unknown.py demo | plan | real [over]"""
 import dataclasses
 import importlib
 import json
 import math
 import os
+import re
 import sys
 import time
 from datetime import datetime
@@ -15,10 +16,29 @@ import numpy as np
 from part_angle import PARTS, CannotMeasure, Eye, heights, measure, turn_deg
 
 HERE = Path(__file__).resolve().parent
-lab_folder = os.environ.get("VISION_LAB_CODE")
-CODE = Path(lab_folder) if lab_folder else HERE.parents[1] / "vision-ai-robot-lab" / "code"
-if not (CODE / "D6" / "robot_io.py").is_file():
-    raise SystemExit(f"D6/robot_io.py를 찾지 못했습니다: {CODE}")
+
+
+def find_lab_code():
+    """환경변수 또는 현재 프로젝트 주변의 팀 공용 코드를 찾는다."""
+    configured = os.environ.get("VISION_LAB_CODE")
+    candidates = [Path(configured).expanduser()] if configured else [
+        folder / "vision-ai-robot-lab" / "code"
+        for folder in (HERE, *HERE.parents)
+    ]
+    required = ("D3/robot_view.py", "D5/1_capture_scene.py",
+                "D6/robot_io.py", "D8/gripper_io.py")
+    for candidate in candidates:
+        if all((candidate / name).is_file() for name in required):
+            return candidate.resolve()
+    searched = ", ".join(str(candidate) for candidate in candidates)
+    raise SystemExit(f"팀 공용 코드(D3/D5/D6/D8)를 찾지 못했습니다. "
+                     f"VISION_LAB_CODE에 code 폴더를 지정하세요. 확인 경로: {searched}")
+
+
+CODE = find_lab_code()
+# Git worktree에서는 .git이 파일이다.
+PROJECT = next((folder for folder in HERE.parents if (folder / ".git").exists()),
+               HERE.parent)
 for day in ("D3", "D5", "D6", "D8"):
     sys.path.insert(0, str(CODE / day))
 robot_io = importlib.import_module("robot_io")      # 이동과 안전 검사는 D6 파일을 그대로 쓴다
@@ -155,6 +175,9 @@ def look(eye: Eye, name: str, depth: np.ndarray, offset: tuple[float, float], re
     if not np.all(np.isfinite(h)) or not np.any(h > 5):
         raise Stop("파지 높이를 계산할 유효한 깊이가 부족합니다.")
     body, top = heights(h)
+    if name == "unknown":
+        # 정렬 앱과 같은 기준으로 돌출부를 포함한 전체 높이를 구한다.
+        top = float(np.percentile(h, 99.5))
     if not np.isfinite([body, top]).all() or body < 9:
         raise Stop("바닥 여유와 접촉 깊이를 확보할 수 없습니다.")
     return dict(thing=thing, name=name, x=thing["x"], y=thing["y"],
@@ -232,7 +255,8 @@ def touch_seed(part: dict, tip_up: float, jaw0: float, seed=(0., 0.), search_poi
     if max(reach) - min(reach) > (2.0 if search_points else 0.6):
         raise Stop("세 턱이 동시에 닿는 자리를 찾지 못했습니다.")
     if not CLOSED_MM / 2 + 1 < mean < OPEN_MM / 2 - 6:
-        raise Stop(f"턱이 {mean * 2:.0f} mm에서 닿습니다. 그리퍼가 잡을 수 있는 크기가 아닙니다.")
+        raise Stop(f"예상 접촉 지름 {mean * 2:.1f} mm가 허용 범위 "
+                   f"({CLOSED_MM + 2:.0f} mm 초과, {OPEN_MM - 12:.0f} mm 미만)를 벗어났습니다.")
     for u in dirs:  # 다 벌린 턱이 내려가는 길
         along, across = (x - g[0]) * u[0] + (y - g[1]) * u[1], (y - g[1]) * u[0] - (x - g[0]) * u[1]
         if ((along > OPEN_MM / 2 - 3) & (along < OPEN_MM / 2 + JAW_T + 3) & (np.abs(across) < JAW_W / 2 + 2)).any():
@@ -322,7 +346,7 @@ def blocked(others: np.ndarray, grip: tuple[float, float], jaw0: float, radius: 
 
 # ===== 4. 경로 =====
 
-GRIP_SHIFT = [0.0, 0.0]  # 손목 회전축에서 그리퍼 가운데까지 치우친 양(mm). 손목이 0°일 때의 X, Y. grip_fix.json에서 읽는다
+GRIP_SHIFT = [-17.0, -5.0]  # 손목 회전축에서 그리퍼 가운데까지 치우친 양(mm). 손목이 0°일 때의 X, Y. grip_fix.json에서 읽는다
 
 
 def aim(xy: tuple[float, float], rz: float) -> tuple[float, float]:
@@ -332,14 +356,31 @@ def aim(xy: tuple[float, float], rz: float) -> tuple[float, float]:
 
 
 def plan(eye: Eye, limits, part: dict, offset: tuple[float, float], keep_rz: float | None = None) -> dict:
-    """손끝 높이를 바꿔 가며 계획을 세우고 점수가 가장 낮은 것을 고른다. 모든 높이가 안 되면 Stop.
+    """비등록 부품은 측정한 전체 높이의 절반에서 파지 자세를 찾는다.
 
     점수는 동시 접촉 오차, 회전 모멘트 대리 지표, 접촉 폭 및 깊이 편차를 비교한다.
-    위가 좁고 아래가 넓은 부품은 평소 깊이에서 못 잡아도 더 깊은 곳에서 잡을 수 있다. keep_rz를 주면 그 손목 각도를 그대로 쓴다.
+    등록 부품은 기존 깊이와 대체 높이를 비교한다. keep_rz를 주면 그 손목 각도를 그대로 쓴다.
     """
-    low, usual = max(part["top"] - FINGER_ROOM, 4.0), part["body"] - GRIP_DEPTH.get(part["name"], DEPTH_ELSE)
-    usual = max(usual, float(np.percentile(part["thing"]["h"], 99.9)) - FINGER_LONG, 4.0)  # 가는 축은 점이 적어 top에 안 잡힐 때가 있다
-    heights_mm = [usual] + [h for h in np.arange(low, part["body"] - 4.9, 3.0) if abs(h - usual) > 1.5]
+    # 가는 축은 top에 빠질 수 있어 상위 점의 높이로 최대 하강 깊이도 제한한다.
+    peak = float(np.percentile(part["thing"]["h"], 99.9))
+    floor_limit = max(4.0, peak - FINGER_LONG)
+    low = max(floor_limit, part["top"] - FINGER_ROOM)
+    if part["name"] == "unknown":
+        # 점수가 높이 목표를 바꾸지 않도록 이 단면에서만 중심과 각도를 탐색한다.
+        min_z = max(limits.z_min_mm, limits.workspace_mm[2][0])
+        pick_floor = eye.table_z(part["x"], part["y"])
+        place_floor = eye.table_z(PLACE_XY[0] - offset[0], PLACE_XY[1] - offset[1])
+        usual = max(low, part["top"] / 2, min_z - pick_floor, min_z - place_floor - PLACE_GAP)
+        if usual > part["body"] - 5:
+            raise Stop(f"허용 손끝 높이 {usual:.1f} mm에서 몸통을 5 mm 이상 잡을 수 없습니다.")
+        if usual > part["top"] / 2:
+            print("작업대 여유, 돌출부 또는 로봇 Z 하한에 맞춰 파지 깊이를 줄였습니다.")
+        heights_mm = [usual]
+        print(f"전체 높이 {part['top']:.1f} mm, 몸통 높이 {part['body']:.1f} mm, 목표 손끝 높이 {usual:.1f} mm, "
+              f"맨 위에서 {part['top'] - usual:.1f} mm 하강", flush=True)
+    else:
+        usual = max(floor_limit, part["body"] - GRIP_DEPTH.get(part["name"], DEPTH_ELSE))
+        heights_mm = [usual] + [h for h in np.arange(low, part["body"] - 4.9, 3.0) if abs(h - usual) > 1.5]
     started = time.monotonic()
     part = dict(part, deadline=started + SEARCH_SECONDS, axes=object_axes(part))
     best, why = None, None
@@ -425,10 +466,14 @@ def plan_at(eye: Eye, limits, part: dict, offset: tuple[float, float], tip_up: f
             except Stop as exc:
                 reason = str(exc)
     try:
-        verify([(a, [(c[0][0]-part["x"], c[0][1]-part["y"])]) for _, a, c in sorted(ranked)[:5]])
+        sampled = [(angle, [(c[0][0] - part["x"], c[0][1] - part["y"])])
+                   for _, angle, c in sorted(ranked)]
+        verify(sampled[:5])
         if not jobs and not ("Z " in reason and "최저 허용 높이" in reason):
             print("  추가 원본 검증", flush=True)
-            verify([(a, [(0,0)]) for a in coarse if a not in checked])
+            verify([(a, [(0, 0)]) for a in coarse if a not in checked])
+            if not jobs:
+                verify(sampled[5:])
     except SearchTimeout:
         if not jobs:
             raise
@@ -571,11 +616,16 @@ def keep_shot(shot: tuple | None, name: str, when: str) -> None:
 
 
 def save_photo(color: np.ndarray, eye: Eye, part: dict, job: dict) -> Path:
-    """부품 방향(빨강), 목표 방향(흰색), 턱 자리(노랑)를 그린다."""
+    """파지 중심과 턱 위치를 그려 최신 결과와 번호를 붙인 사진을 저장한다."""
     out, z = color.copy(), eye.table_z(part["x"], part["y"]) + part["body"]
 
     def px(x, y):
         return eye.to_pixel(x, y, z)
+
+    mask = np.zeros(color.shape[:2], dtype=np.uint8)
+    mask[part["thing"]["at"]] = 255
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    cv2.drawContours(out, contours, -1, (0, 140, 255), 2, cv2.LINE_AA)
 
     for k in range(3):
         a = math.radians(job["rz"][0] + JAW0_DEG + 120 * k)
@@ -586,12 +636,39 @@ def save_photo(color: np.ndarray, eye: Eye, part: dict, job: dict) -> Path:
     cv2.drawMarker(out, center, (0, 255, 0), cv2.MARKER_CROSS, 20, 2)
     cv2.putText(out, f"Rz={job['rz'][0]:.1f} gap={job['gap']:.2f} torque proxy={job['torque_proxy']:.2f}",
                 (15, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 255, 0), 2)
+    cv2.putText(out, f"1 object | X={part['x']:.1f} Y={part['y']:.1f} H={part['top']:.1f} mm",
+                (15, 55), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 255, 0), 2)
+    cv2.putText(out, f"Body={part['body']:.1f} mm  Tip={job['tip_up']:.1f} mm  "
+                f"Depth={part['top'] - job['tip_up']:.1f} mm",
+                (15, 80), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 255, 0), 2)
+    ok, png = cv2.imencode(".png", out)
+    if not ok:
+        raise Stop("파지 계획 PNG를 인코딩하지 못했습니다.")
+    data = png.tobytes()
+    folder = PROJECT / "사진"
+    latest = HERE / "captures" / "pick_align.png"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        latest.parent.mkdir(parents=True, exist_ok=True)
+        number = max((int(match[1]) for path in folder.iterdir()
+                      if (match := re.fullmatch(r"pick_align (\d+)\.png", path.name, re.I))),
+                     default=0) + 1
+        while True:
+            photo = folder / f"pick_align {number}.png"
+            try:
+                stream = photo.open("xb")
+            except FileExistsError:
+                number += 1
+                continue
+            with stream:
+                stream.write(data)
+            break
+        latest.write_bytes(data)
+    except OSError as exc:
+        raise Stop(f"파지 계획 사진을 저장할 수 없습니다. {exc}") from exc
     cv2.imshow("Grasp plan", out)
     cv2.waitKey(1)
-    path = HERE / "captures" / "pick_align.png"
-    path.parent.mkdir(exist_ok=True)
-    cv2.imencode(".png", out)[1].tofile(path)
-    return path
+    return photo
 
 
 def demo_unknown() -> None:
@@ -624,18 +701,20 @@ def main() -> None:
         return
     if not args:
         args = ["real"]
-    if "real" not in args or any(a not in ("real", "over") and not a.startswith("preset=") for a in args):
-        raise SystemExit("사용법: python pick_unknown.py demo | real [preset=N] [over]")
+    plan_only = args == ["plan"]
+    if not plan_only and ("real" not in args or any(
+            a not in ("real", "over") and not a.startswith("preset=") for a in args)):
+        raise SystemExit("사용법: python pick_unknown.py demo | plan | real [preset=N] [over]")
     options = [a.split("=", 1)[1] for a in args if a.startswith("preset=")]
     if len(options) > 1:
         raise SystemExit("파지 번호는 하나만 지정하세요.")
     number = options[0] if options else "5"
     if not number.isdecimal() or int(number) not in gripper_io.GRIP_SIGNALS:
         raise SystemExit("유효한 파지 번호를 입력하세요.")
-    print(f"보정 폴더 {CODE} | 그리퍼 프리셋 {number}")
-    if input("동작할까요? (y/n) > ").strip().lower() != "y":
+    print(f"보정 폴더 {CODE}" if plan_only else f"보정 폴더 {CODE} | 그리퍼 프리셋 {number}")
+    if not plan_only and input("동작할까요? (y/n) > ").strip().lower() != "y":
         return
-    real, name = True, "unknown"
+    real, name = not plan_only, "unknown"
     GRIP_PRESET[name] = int(number)
     limits = robot_io.load_limits(CODE / "D6" / "robot.json")
     if limits.home_pose is None:
@@ -644,7 +723,7 @@ def main() -> None:
     shift = json.loads(shift.read_text(encoding="utf-8")) if shift.exists() else {}
     offset = float(shift.get("dx_mm", 0)), float(shift.get("dy_mm", 0))  # 사진 좌표 + offset = 로봇에 보낼 좌표
     fix = HERE / "grip_fix.json"  # 사진 좌표와 로봇 좌표의 어긋남. 실제로 집고 놓은 자리와 찍힌 자리로 구했다
-    fix = json.loads(fix.read_text(encoding="utf-8")) if real and fix.exists() else None
+    fix = json.loads(fix.read_text(encoding="utf-8")) if fix.exists() else None
     if fix:
         offset = 0.0, 0.0  # D6 보정값 대신 쓴다
         GRIP_SHIFT[:] = fix.get("shift", [0.0, 0.0])
@@ -657,6 +736,16 @@ def main() -> None:
     camera = robot = gripper = world = None
     try:
         scene, camera = open_camera()
+        if plan_only:
+            shot = scene.capture(camera)
+            if shot is None:
+                raise Stop("사진을 찍지 못했습니다. 카메라 전원과 케이블을 보세요.")
+            show_detection(shot[0], eye.find(shot[1]))
+            part = look(eye, name, shot[1], offset)
+            job = plan(eye, limits, part, offset)
+            photo = save_photo(shot[0], eye, part, job)
+            print(f"파지 계획 저장: {photo}")
+            return
         robot = robot_io.connect(real, limits)
         gripper = gripper_io.connect_gripper(real, limits, robot, name)
         first, over = True, "over" in args
@@ -678,7 +767,8 @@ def main() -> None:
                     job["steps"] = [(label, pose, min(speed, limits.speed_max_mm_s)) for label, pose, speed in job["steps"]]
                     for label, pose, speed in job["steps"]:
                         robot_io.check_pose(limits, pose, speed)
-                save_photo(shot[0], eye, part, job)
+                photo = save_photo(shot[0], eye, part, job)
+                print(f"파지 계획 저장: {photo}")
                 print("[로봇 경로 검사]", flush=True)
                 job["steps"] = check_arm(limits, robot.joints_deg(), job["steps"], FINGER_MM)
             except (Stop, CannotMeasure) as e:
@@ -691,7 +781,6 @@ def main() -> None:
             NOW["name"] = name
             if real and not over:
                 keep_shot(shot, name, "before")
-            photo = save_photo(shot[0], eye, part, job)
             print(f"미등록 부품: 이송 중 회전 0°, 놓는 위치 {PLACE_XY}")
             print(f"  몸통 높이 {part['body']:.0f} mm, 턱이 닿는 지름 {job['radius'] * 2:.0f} mm, 닿는 거리 차이 {job['gap']:.1f} mm, 최소 접촉 폭 {job['width']:.1f} mm, 손끝 높이 {job['tip_up']:.0f} mm, 손목 {job['rz'][0]:.0f}° → {job['rz'][1]:.0f}°\n  사진: {photo}")
 
