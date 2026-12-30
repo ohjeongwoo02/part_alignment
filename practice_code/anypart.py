@@ -135,9 +135,8 @@ def fit(seen: np.ndarray, ref: np.ndarray, period: float = 360, known: np.ndarra
         if all(abs((d - s + 180) % 360 - 180) > 12 for s in starts):
             starts.append(d)
     # 네모난 부품은 90°씩 돌린 자리가 다 비슷하므로, 가장 좋은 자리에서 90°씩 돌린 곳도 꼭 본다
-    ends = []
-    for d in dict.fromkeys([*starts[:4], *((rough[0][1] + q) % 360 for q in (90, 180, 270))]):
-        now, at, step = cost(seen, ref, d, known=known), [float(d), 0.0, 0.0], [3.0, 1.0, 1.0]
+    def down(d: float, dx: float = 0.0, dy: float = 0.0) -> tuple:
+        now, at, step = cost(seen, ref, d, dx, dy, known=known), [float(d), dx, dy], [3.0, 1.0, 1.0]
         while step[0] > 0.05:
             better = False
             for k in range(3):
@@ -149,12 +148,22 @@ def fit(seen: np.ndarray, ref: np.ndarray, period: float = 360, known: np.ndarra
                         now, at, better = c, try_at, True
             if not better:
                 step = [v / 2 for v in step]
-        ends.append((now, *at))
+        return now, *at
+
+    ends = [down(d) for d in dict.fromkeys([*starts[:4], *((rough[0][1] + q) % 360 for q in (90, 180, 270))])]
+    # 자리가 몇 mm 어긋난 채 멈춘 방향이 있으면 엉뚱한 방향이 이긴다(12/30, 사진 끝의 모터를 90° 틀리게 읽었다). 네 방향 모두 둘레 ±3 mm를 훑고 다시 찾는다
+    if min(ends)[0] < COST_MAX + 0.05:
+        _, d, x, y = min(ends)
+        for q in (0, 90, 180, 270):
+            ends.append(down(*min((cost(seen, ref, d + q, x + i, y + j, known=known), d + q, x + i, y + j) for i in (-3.0, -1.5, 0.0, 1.5, 3.0) for j in (-3.0, -1.5, 0.0, 1.5, 3.0))[1:]))
+        ends = [e for k, e in enumerate(ends) if not any(abs((e[1] - f[1] + 180) % 360 - 180) < 15 and (f[0], j) < (e[0], k) for j, f in enumerate(ends) if j != k)]  # 같은 방향끼리는 가장 잘 맞는 것만 남긴다
     ends = [e for e in ends if e[0] < min(ends)[0] + 0.15]
     far = lambda e, f: abs((e[1] - f[1] + period / 2) % period - period / 2) > 15
     lead = lambda e: min((versus(seen, ref, e, f, known) for f in ends if far(e, f)), default=9.0)
     leads = [lead(e) for e in ends]
     best = max(range(len(ends)), key=lambda i: (round(leads[i], 1), -ends[i][0]))
+    if ends[best][0] > min(ends)[0] + 0.02:  # 앞을 알려 주는 곳만 본 답과 전체를 본 답이 다르다. 모른다고 한다
+        return *ends[best], 0.0
     return *ends[best], leads[best]
 
 
@@ -195,7 +204,7 @@ def recognize(thing: dict, refs: dict[str, dict]) -> dict:
     if len(order) > 1 and found[order[1]]["cost"] - found[order[0]]["cost"] < GAP_MIN:
         return {"why": f"어느 부품인지 뚜렷하지 않습니다. 겹쳐 본 차이: {table}", "table": table}
     if found[order[0]]["lead"] < TURN_GAP_MM:
-        return {"why": f"{order[0]}인 것은 알겠지만 어느 쪽이 앞인지 뚜렷하지 않습니다. 앞을 알려 주는 곳(커넥터, 단자대)이 가려졌을 수 있습니다. 사진 가운데 쪽으로 옮기세요.", "table": table}
+        return {"why": f"{order[0]}인 것은 알겠지만 어느 쪽이 앞인지 뚜렷하지 않습니다. 앞을 알려 주는 곳(커넥터, 단자대)이 가려졌을 수 있습니다. 사진 가운데 쪽으로 옮기세요.", "table": table, "name": order[0], **found[order[0]]}
     return {"name": order[0], **found[order[0]], "table": table, "why": ""}
 
 
