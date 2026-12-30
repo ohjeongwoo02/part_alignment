@@ -1,0 +1,9 @@
+__pycache__/
+captures/
+*.csv
+!results/*.csv
+# 실행할 때마다 새로 만들어지는 결과
+vision/target.json
+robot/base_target.json
+robot/eye_in_hand_*.json
+robot/handeye/

@@ -2,10 +2,12 @@
 
 - 등록: 사진 속 부품의 한 면(단자대 윗면, 홈 바닥, 커넥터 윗면)을 고르면 자를 높이, 읽을 원, 0° 방향, 구분 범위를 정한다(register)
 - 재기: 같은 원 위의 높이를 등록한 것과 비교한다(measure). 일치 점수가 낮거나 비슷한 방향이 둘이면 각도를 내지 않고 이유를 낸다
+- 화면에서 「기울어진 면」을 켜고 고른 면은 높이 대신 그 면의 수직 벡터(법선)를 작업대에 눕힌 방향으로 잰다(register_slope, measure_slope)
+- 화면에서 「선으로 재기」를 켜고 고르면 부품 테두리의 곧은 선으로 잰다(edge_line.py). 박스, 육각기둥처럼 윗면에 특이점이 없는 부품용이다
 - 가려서 깊이가 없는 곳은 높이 0이 아니라 모르는 곳이다. 점수를 낼 때 두 사진에서 모두 보인 자리만 쓴다
 - 높이는 사진에서 찾은 작업대 평면부터 잰다. 각도는 위에서 볼 때 베이스 X+가 0°, 반시계가 +다
 - 높이 지도는 compare_angle.py의 함수로 만든다
-앱(rotation_check_app.py)이 부른다. 단독 실행: python tray_angle.py (뒤에 디스크, 고정자, 스텝모터를 붙이면 그것만)   가상 사진으로 자체 점검한다. 로봇과 카메라를 쓰지 않는다
+앱(rotation_check_app.py)이 부른다. 단독 실행: python tray_angle.py (뒤에 디스크, 고정자, 스텝모터, 경사블록, 물결블록, S자블록, 박스, 육각기둥을 붙이면 그것만)   가상 사진으로 자체 점검한다. 로봇과 카메라를 쓰지 않는다
 """
 
 import json
@@ -16,6 +18,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from edge_line import measure_edge, register_edge
 from compare_angle import GRID, HALF, LOW_MM, MATCH_MIN, NEAR_CAMERA_MM, RISE_MM, SAME_SHAPE, STEPS, peak, read_rings, shape, table_frame, to_grid, wrap
 
 AXIS_DEG, AXIS_SAME = 8.0, 0.9  # 특이점의 좌우 대칭축을 찾는 범위(°)와 닮아야 하는 정도
@@ -28,8 +31,12 @@ BLIND_PX = 61  # 깊이가 이보다 넓게 빈 곳은 사진 위아래 끝이�
 SEEN_MIN = 0.4  # 등록한 높이 차이 가운데 이 비율보다 적게 보이는 방향은 점수를 내지 않는다(가상 부품 시험으로 정했다)
 SHIFT_MM = 1.6  # 중심을 무게중심에서 이만큼까지 옮겨 본다
 HALF_SAME = 0.9  # 반 바퀴 돌린 모양과 이만큼 같으면 앞뒤를 구분할 수 없는 부품으로 본다
-VIEW_MARGIN_MM = 35.0  # 놓을 자리의 중심은 깊이가 찍히는 곳의 끝에서 이만큼 안쪽이어야 한다. 부품 반지름 약 25 mm에 여유를 더했다
 RIVAL_GAP = 0.05  # 두 번째로 잘 맞는 방향과 점수 차이가 이보다 작으면 정하지 않는다
+
+SLOPE_DEG = (15.0, 70.0)  # 이만큼 기운 면만 법선으로 잰다. 덜 기울면 방향이 흔들리고, 더 기울면 위에서 거의 안 보인다
+SLOPE_MM2 = 40.0  # 법선을 낼 면의 가장 작은 넓이
+SLOPE_SAME_DEG = 8.0  # 기울기가 등록한 것과 이 안에서 같아야 같은 면이다
+SLOPE_SEEN = 0.5  # 등록한 넓이의 이 비율은 보여야 한다
 
 
 # ---------- 사진에서 부품 찾기 ----------
@@ -98,7 +105,7 @@ def find_parts(depth: np.ndarray, k: dict, t: np.ndarray) -> dict:
             rows.append([part])
         part["_y"] = y
     parts = [q for row in rows for q in sorted(row, key=lambda q: stats[q["id"], 0])]
-    return {"parts": parts, "area": view_area(blind, k, t, float(base[2])), "labels": labels, "u": u, "v": v, "p": p, "table_z": float(base[2]), "tall_mm": float(np.sort(p[p[:, 2] < TALL_MM, 2])[-200]), "k": k, "t": t}
+    return {"parts": parts, "labels": labels, "u": u, "v": v, "p": p, "table_z": float(base[2]), "tall_mm": float(np.sort(p[p[:, 2] < TALL_MM, 2])[-200]), "k": k, "t": t}
 
 
 def from_above(color: np.ndarray, k: dict, t: np.ndarray, table_z: float) -> tuple[np.ndarray, list[float]]:
@@ -113,30 +120,18 @@ def from_above(color: np.ndarray, k: dict, t: np.ndarray, table_z: float) -> tup
     return cv2.warpPerspective(rgba, cv2.getPerspectiveTransform(corner, to), (int((y1 - y0) * 2), int((x1 - x0) * 2))), [float(q) for q in (x0, x1, y0, y1)]
 
 
-def view_area(blind: np.ndarray, k: dict, t: np.ndarray, table_z: float) -> list[list[float]]:
-    """부품을 놓아도 사진에서 다시 잴 수 있는 범위. 작업대 위 다각형 [[x, y], …]이고, 없으면 빈 목록이다."""
-    r = int(VIEW_MARGIN_MM * k["fx"] / (t[2, 3] - table_z))
-    clear = cv2.erode((blind == 0).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1)), borderType=cv2.BORDER_CONSTANT, borderValue=0)
-    found, _ = cv2.findContours(clear, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    if not found:
-        return []
-    uv = cv2.approxPolyDP(max(found, key=cv2.contourArea), 3, True)[:, 0].astype(float)
-    ray = np.c_[(uv[:, 0] - k["cx"]) / k["fx"], (uv[:, 1] - k["cy"]) / k["fy"], np.ones(len(uv))] @ t[:3, :3].T
-    return (t[:2, 3] + ray[:, :2] * ((table_z - t[2, 3]) / ray[:, 2])[:, None]).round(1).tolist()
-
-
 def cell_of(part: dict, xy) -> tuple[int, int]:
     x, y = np.rint((np.asarray(xy) - part["mid"]) / GRID).astype(int) + HALF
     return int(x), int(y)
 
 
-def pick(scene: dict, u: float, v: float) -> tuple[dict, tuple[int, int]]:
-    """사진에서 누른 픽셀 → (부품, 높이 지도 칸). 부품이 아니면 ValueError."""
+def pick(scene: dict, u: float, v: float, far_px: float = 8) -> tuple[dict, tuple[int, int]]:
+    """사진에서 누른 픽셀 → (부품, 높이 지도 칸). 부품에서 far_px 픽셀보다 멀면 ValueError."""
     d = np.hypot(scene["u"] - u, scene["v"] - v)
     d[scene["labels"][scene["v"], scene["u"]] == 0] = np.inf
     i = int(d.argmin())
     part = next((q for q in scene["parts"] if q["id"] == scene["labels"][scene["v"][i], scene["u"][i]]), None)
-    if d[i] > 8 or part is None:
+    if d[i] > far_px or part is None:
         raise ValueError("누른 자리에 부품이 없습니다. 부품 위를 누르세요.")
     if part["why"]:
         raise ValueError(f"이 부품은 쓸 수 없습니다. {part['why']}.")
@@ -241,6 +236,91 @@ def mirror_axis(ref: tuple[np.ndarray, np.ndarray], start: float) -> float:
     return (twice + turns[i] + (0.5 * (low - high) / bend if bend else 0.0)) / 2 * 360 / STEPS
 
 
+# ---------- 기울어진 면의 법선 ----------
+
+def slope_map(part: dict) -> tuple[np.ndarray, np.ndarray]:
+    """칸마다 둘레 3.6 mm로 낸 (기울기 °, 법선을 작업대에 눕힌 방향 °)."""
+    n = np.arange(-4, 5, dtype=np.float32)
+    kernel = np.tile(n / (9 * (n**2).sum() * GRID), (9, 1))
+    gx, gy = cv2.filter2D(part["low"], cv2.CV_32F, kernel), cv2.filter2D(part["low"], cv2.CV_32F, kernel.T)
+    return np.degrees(np.arctan(np.hypot(gx, gy))), np.degrees(np.arctan2(-gy, -gx))
+
+
+def slope_face(part: dict, seed: np.ndarray) -> dict | None:
+    """seed 칸들에서 넓혀 간 한 평면. 평면을 다시 맞추며 4번 되풀이한다. 칸이 모자라면 None."""
+    hmap, cells = part["low"], seed
+    ys, xs = np.mgrid[: hmap.shape[0], : hmap.shape[1]]
+    for _ in range(4):
+        if cells.sum() < 30:
+            return None
+        a, b, c = np.linalg.lstsq(np.stack([xs[cells], ys[cells], np.ones(cells.sum())], axis=1), hmap[cells], rcond=None)[0]
+        steep = math.hypot(a, b) / GRID
+        on = (np.abs(hmap - (a * xs + b * ys + c)) < 0.2 + 0.6 * math.hypot(1, steep)) & (part["seen"] > 0) & (hmap > LOW_MM)
+        on = cv2.morphologyEx(cv2.morphologyEx(on.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)), cv2.MORPH_OPEN, np.ones((7, 7), np.uint8)) > 0  # 폭 3 mm가 안 되는 띠는 옆 면과 만나는 모서리라 뺀다
+        labels = cv2.connectedComponents(on.astype(np.uint8), connectivity=4)[1]
+        cells = labels == np.bincount(labels[cells & on]).argmax() if (cells & on).any() else on & False
+    if cells.sum() < 30:
+        return None
+    low, high = np.percentile(hmap[cells], (2, 98))
+    return {"deg": math.degrees(math.atan2(-b, -a)), "tilt": math.degrees(math.atan(steep)), "area": float(cells.sum() * GRID**2), "low": float(low), "high": float(high), "cells": cells}
+
+
+def slope_faces(part: dict, tilt: float, low: float, high: float) -> list[dict]:
+    """기울기와 높이가 비슷한 면들을 넓은 순서로. 같은 방향(±20°)에서는 가장 넓은 것 하나만 낸다."""
+    lean, toward = slope_map(part)
+    left, out = (np.abs(lean - tilt) < SLOPE_SAME_DEG + 2) & (part["low"] > low - 2) & (part["low"] < high + 2) & (part["seen"] > 0), []
+    while left.sum() * GRID**2 > SLOPE_MM2 / 4:
+        count = np.histogram(toward[left], bins=72, range=(-180, 180))[0]
+        at = -177.5 + 5 * int(np.sum([np.roll(count, n) for n in range(-2, 3)], axis=0).argmax())
+        mine = left & (np.abs(wrap(toward - at)) < 20)
+        left &= ~mine
+        labels, stats = cv2.connectedComponentsWithStats(mine.astype(np.uint8))[1:3]
+        face = slope_face(part, labels == 1 + int(stats[1:, 4].argmax()))
+        if face and abs(face["tilt"] - tilt) < SLOPE_SAME_DEG and all(abs(wrap(face["deg"] - q["deg"])) > 10 for q in out):
+            out.append(face)
+    return sorted(out, key=lambda q: -q["area"])
+
+
+def register_slope(part: dict, sx: int, sy: int) -> dict:
+    """누른 기울어진 면을 특이점으로. 쓸 수 없는 면이면 ValueError."""
+    seed = np.zeros(part["low"].shape, bool)
+    seed[max(0, sy - 4) : sy + 5, max(0, sx - 4) : sx + 5] = True
+    face = slope_face(part, seed & (part["seen"] > 0))
+    if face is None or not face["cells"][sy, sx] or face["area"] < SLOPE_MM2:
+        raise ValueError(f"평평한 면을 {SLOPE_MM2:.0f} mm² 넘게 찾지 못했습니다. 기울어진 면의 가운데를 누르세요.")
+    if not SLOPE_DEG[0] <= face["tilt"] <= SLOPE_DEG[1]:
+        raise ValueError(f"누른 면의 기울기가 {face['tilt']:.0f}°입니다. {SLOPE_DEG[0]:.0f}~{SLOPE_DEG[1]:.0f}° 기운 면만 됩니다. 수평한 면이면 「기울어진 면」 체크를 끄고 누르세요.")
+    lean, toward = slope_map(part)
+    same = (np.abs(lean - face["tilt"]) < SLOPE_SAME_DEG) & (part["low"] > face["low"]) & (part["low"] < face["high"]) & (part["seen"] > 0)
+    off = np.abs(wrap(toward - face["deg"]))
+    if (same & (off > 15) & (off < 45)).sum() > 0.5 * (same & (off <= 15)).sum():
+        raise ValueError("둥글게 휜 면이라 법선 방향이 하나로 정해지지 않습니다. 평평하게 기운 면을 누르세요.")
+    turns = [wrap(q["deg"] - face["deg"]) % 360 for q in slope_faces(part, face["tilt"], face["low"], face["high"]) if q["area"] > 0.6 * face["area"] and abs(wrap(q["deg"] - face["deg"])) > 10]
+    period = 360 / (len(turns) + 1)
+    if any(abs(wrap(turn, period)) > 8 for turn in turns):
+        raise ValueError("비슷하게 기운 면이 여러 개라 어느 면인지 구분할 수 없습니다. 하나뿐인 면을 누르세요.")
+    cut = max(LOW_MM, 0.6 * face["low"])
+    if cut_body(part, cut) is None:
+        raise ValueError("이 면으로는 부품 모양을 나눌 수 없습니다. 다른 면을 누르세요.")
+    return {"cut": cut, "gap": face["high"] - face["low"], "dir": face["deg"], "period": period, "face_z": (face["low"] + face["high"]) / 2} | {n: face[n] for n in ("tilt", "low", "high", "area", "cells")}
+
+
+def measure_slope(reg: dict, part: dict, out: dict) -> dict:
+    """등록한 면과 기울기, 높이가 같은 면을 찾아 법선 방향을 낸다. 점수는 등록한 넓이 가운데 보인 비율이다."""
+    faces = slope_faces(part, reg["tilt"], reg["low"], reg["high"])
+    if not faces:
+        return out | {"why": f"{reg['tilt']:.0f}° 기운 면이 보이지 않습니다. 카메라 반대쪽을 보고 있거나 다른 부품입니다"}
+    best = faces[0]
+    out |= {"score": min(1.0, best["area"] / reg["area"])}
+    if out["score"] < SLOPE_SEEN:
+        return out | {"why": f"기울어진 면이 {out['score'] * 100:.0f}%만 보입니다(기준 {SLOPE_SEEN * 100:.0f}%)"}
+    if best["area"] > 1.5 * reg["area"]:
+        return out | {"why": "기울어진 면이 등록한 것보다 훨씬 넓습니다. 다른 부품입니다"}
+    if any(q["area"] > 0.6 * best["area"] and abs(wrap(q["deg"] - best["deg"], reg["period"])) > 10 for q in faces[1:]):
+        return out | {"why": "비슷하게 기운 면이 둘이라 정할 수 없습니다"}
+    return out | {"deg": float(wrap(best["deg"], reg["period"]))}
+
+
 def register(part: dict, sx: int, sy: int, center: np.ndarray | None = None) -> dict:
     """누른 면에서 자를 높이, 읽을 반지름, 0° 방향, 구분 범위를 정한다. 쓸 수 없는 면이면 ValueError."""
     cells = face_cells(part["low"], sx, sy)
@@ -288,18 +368,32 @@ def register(part: dict, sx: int, sy: int, center: np.ndarray | None = None) -> 
     }
 
 
+FEATURE, SLOPE = ("cut", "gap", "dir", "period", "face_z", "area"), ("tilt", "low", "high")  # 등록 파일에 적는 값. SLOPE는 기울어진 면만
+
+
 def save_feature(path: Path, reg: dict) -> None:
-    keep = {n: reg[n] for n in ("cut", "gap", "dir", "period", "face_z", "area")}
+    keep = {n: float(reg[n]) for n in FEATURE + (SLOPE if "tilt" in reg else ("edge",) if "edge" in reg else ())}
+    if "edge" in reg:
+        keep["wide"] = np.round(reg["wide"], 3).tolist()
     path.parent.mkdir(exist_ok=True)
-    path.write_text(json.dumps({**keep, "photo": reg.get("photo", ""), "radii": reg["radii"].tolist(), "rings": np.round(reg["rings"], 2).tolist(), "seen": reg["seen"].astype(int).tolist()}, ensure_ascii=False), encoding="utf-8")
+    path.write_text(json.dumps({**keep, "photo": reg.get("photo", "")} if "tilt" in reg or "edge" in reg else {**keep, "photo": reg.get("photo", ""), "radii": reg["radii"].tolist(), "rings": np.round(reg["rings"], 2).tolist(), "seen": reg["seen"].astype(int).tolist()}, ensure_ascii=False), encoding="utf-8")
 
 
 def load_feature(path: Path) -> dict:
     try:
         reg = json.loads(path.read_text(encoding="utf-8"))
+        if "tilt" in reg:
+            if not reg["photo"] or not all(math.isfinite(reg[n]) for n in FEATURE + SLOPE):
+                raise ValueError
+            return reg
+        if "edge" in reg:
+            reg["wide"] = np.array(reg["wide"], float)
+            if not reg["photo"] or reg["wide"].shape != (STEPS,) or not np.isfinite(reg["wide"]).all() or not all(math.isfinite(reg[n]) for n in FEATURE + ("edge",)):
+                raise ValueError
+            return reg
         reg["radii"], reg["rings"] = np.array(reg["radii"], float), np.array(reg["rings"], np.float32)
         reg["seen"] = np.array(reg["seen"], np.float32)
-        if reg["rings"].shape != (len(reg["radii"]), STEPS) or reg["seen"].shape != reg["rings"].shape or not all(math.isfinite(reg[n]) for n in ("cut", "gap", "dir", "period", "face_z", "area")):
+        if reg["rings"].shape != (len(reg["radii"]), STEPS) or reg["seen"].shape != reg["rings"].shape or not all(math.isfinite(reg[n]) for n in FEATURE):
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError):
         raise SystemExit(f"등록 파일 {path.name}을 읽지 못했습니다. 특이점을 다시 등록하세요.") from None
@@ -311,10 +405,14 @@ def load_feature(path: Path) -> dict:
 def measure(reg: dict, part: dict) -> dict:
     """특이점이 베이스 X축에서 몇 도에 있는지. 못 재면 deg가 None이고 why에 이유가 있다."""
     out = {"x_mm": float(part["mid"][0]), "y_mm": float(part["mid"][1]), "deg": None, "score": None, "why": part["why"]}
+    if "edge" in reg:
+        return out if part["why"] else measure_edge(reg, part, out)
     body = None if part["why"] else cut_body(part, reg["cut"])
     if body is None:
         return out | {"why": out["why"] or "등록한 부품보다 낮습니다"}
     out |= {"x_mm": float(part["mid"][0] + (body["c"][0] - HALF) * GRID), "y_mm": float(part["mid"][1] + (body["c"][1] - HALF) * GRID)}
+    if "tilt" in reg:
+        return measure_slope(reg, part, out)
     ref = (reg["rings"], reg["seen"])
     if reg["period"] == 180:  # 등록할 때처럼 중심을 맞춘다. 다른 부품에 쓰면 네모난 몸통이 90° 틀린 방향에도 맞는다(가상 스텝모터에서 확인)
         scores, _ = settle(ref, part, body, reg["radii"], lambda s: float(s.max()))
@@ -439,7 +537,7 @@ def fake_shot(name: str, poses: list[tuple[float, float, float]], k: dict, t: np
     return color, depth.astype(np.float32)
 
 
-FAKE_FACE = {"디스크": (14, 0), "고정자": (16, 0), "스텝모터": (23, 0)}  # 가상 부품의 특이점 자리(0° 방향, mm)
+FAKE_FACE = {"디스크": (14, 0), "고정자": (16, 0), "스텝모터": (23, 0), "경사블록": (12, 0), "물결블록": (10, 0), "S자블록": (16, 7), "박스": (24, 0), "육각기둥": (21, 0)}  # 가상 부품의 특이점 자리(0° 방향, mm)
 
 
 def tray_poses(rng, gap: float = 100.0) -> list[tuple[float, float, float]]:
@@ -458,8 +556,8 @@ def main() -> None:
         rng = np.random.default_rng(3)
         scene = find_parts(fake_shot(name, [(330, -165, 180)], k, t, table, rng)[1], k, t)  # 특이점이 카메라 쪽을 봐야 가려지지 않는다
         part = scene["parts"][0]
-        reg = register(part, *cell_of(part, (330 - fx, -165 - fy)))
-        assert reg["period"] == (180 if name == "디스크" else 360) and abs(wrap(reg["dir"] - 180, reg["period"])) < 3, (name, reg["dir"], reg["period"])
+        reg = {"경사블록": register_slope, "박스": register_edge, "육각기둥": register_edge}.get(name, register)(part, *cell_of(part, (330 - fx, -165 - fy)))
+        assert reg["period"] == {"디스크": 180, "S자블록": 180, "박스": 180, "육각기둥": 60}.get(name, 360) and (name == "S자블록" or abs(wrap(reg["dir"] - 180, reg["period"])) < 3), (name, reg["dir"], reg["period"])
         errs, lost = [], 0
         for _ in range(4):
             poses = tray_poses(rng)
@@ -470,7 +568,7 @@ def main() -> None:
                 true = min(poses, key=lambda q: math.dist(q[:2], part["mid"]))
                 lost += got["deg"] is None
                 if got["deg"] is not None:
-                    errs.append(abs(wrap(got["deg"] - true[2], reg["period"])))
+                    errs.append(abs(wrap(got["deg"] - reg["dir"] + 180 - true[2], reg["period"])))
         assert errs and max(errs) < 3, f"{name}: 오차 {max(errs):.1f}°"
         print(f"통과: {name} 24개 중 {len(errs)}개 잼, 못 잼 {lost}개, 평균 오차 {np.mean(errs):.2f}°, 최대 {max(errs):.2f}°")
 
