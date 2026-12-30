@@ -32,7 +32,9 @@ import sim
 HERE = Path(__file__).resolve().parent
 REAL = sys.argv[1:] == ["real"]
 PORT = 8770 if REAL else 8771  # 주소가 달라 연습 기록과 실제 기록이 섞이지 않는다
-LOOK_EVERY_S = 3.0             # 기다리는 동안 이 간격으로 부품 이름과 각도를 다시 잰다
+LOOK_EVERY_S = 1.5             # 기다리는 동안 이 간격으로 부품 이름과 각도를 다시 잰다
+STILL_MM = 4.0                 # 연속으로 할 때, 물건들이 이보다 덜 움직였으면 손을 다 뺀 것으로 본다
+COUNT_S = 3                    # 연속으로 할 때, 움직이기 전에 세는 초
 KO = {"stator": "고정자", "hub": "올덤 디스크", "motor": "스텝모터", "eraser": "칠판지우개"}
 KIND = {"stator": "st", "hub": "di", "eraser": "di"}  # 화면 그림. di는 180° 돌려도 같은 모양
 
@@ -60,6 +62,9 @@ class Screen:
         self.step, self.lines, self.why = "", [], ""
         self.part, self.now, self.results = None, None, []
         self.marks: list[dict] = []
+        self.spots: list[tuple] = []         # 바로 앞 사진에 있던 물건들의 자리
+        self.still = 0                       # 부품이 있고, 놓을 자리가 비었고, 아무것도 안 움직인 사진이 몇 장 이어졌나
+        self.note = ""
         self.jpeg = {}
         self.t0 = 0.0
         self.thread: threading.Thread | None = None
@@ -69,7 +74,7 @@ class Screen:
     def state(self) -> dict:
         with self.lock:
             return {"real": REAL, "phase": self.phase, "ask": self.ask, "stopping": self.stopping, "auto": self.auto_next, "step": self.step, "lines": self.lines[-8:],
-                    "why": self.why, "part": self.part, "results": self.results, "photo": self.photo_id, "has": sorted(self.jpeg), "odd": sum(not m["ok"] for m in self.marks)}
+                    "why": self.why, "note": self.note, "part": self.part, "results": self.results, "photo": self.photo_id, "has": sorted(self.jpeg), "odd": sum(not m["ok"] for m in self.marks)}
 
     def say(self, *words, **more) -> None:
         """pick_align.py의 print를 대신한다. 검은 창에도 그대로 나온다."""
@@ -135,11 +140,13 @@ class Screen:
 
     def look(self, depth: np.ndarray) -> None:
         """사진 속 부품의 이름과 각도. 화면에만 쓰고 로봇 계산에는 쓰지 않는다."""
-        marks = []
+        marks, spots, clear = [], [], True
         try:
             for t in self.eye.find(depth):
                 if np.median(t["h"]) > 150:  # 사진에 찍힌 그리퍼
                     continue
+                spots.append((t["x"], t["y"]))
+                clear = clear and np.hypot(t["px"] - P.PLACE_XY[0], t["py"] - P.PLACE_XY[1]).min() > P.OPEN_MM / 2 + P.JAW_T + 5
                 at = self.eye.to_pixel(t["x"], t["y"], self.eye.table_z(t["x"], t["y"]) + 30)
                 try:
                     part = P.look_auto(self.eye, t, self.refs)
@@ -148,11 +155,14 @@ class Screen:
                     continue
                 a, z = math.radians(part["deg"]), self.eye.table_z(part["x"], part["y"]) + part["body"]
                 marks.append({"ok": True, "at": self.eye.to_pixel(part["x"], part["y"], z), "tip": self.eye.to_pixel(part["x"] + 38 * math.cos(a), part["y"] + 38 * math.sin(a), z),
-                              "text": f"{KO.get(part['name'], part['name'])} {part['deg']:.0f}°"})
+                              "text": f"{KO.get(part['name'], part['name'])} {P.shown(part['name'], part['deg']):.0f}°"})
         except P.CannotMeasure:
-            pass
+            clear = False
         with self.lock:
-            self.marks = marks
+            same = len(spots) == len(self.spots) and all(min(math.dist(a, b) for b in self.spots) < STILL_MM for a in spots)
+            self.still = self.still + 1 if same and clear and any(m["ok"] for m in marks) else 0
+            self.marks, self.spots = marks, spots
+            self.note = "" if clear else "놓은 부품을 치우면 이어서 해요"
 
     # ---------- 묻고 답하기 ----------
 
@@ -161,6 +171,8 @@ class Screen:
         kind, text = next(((k, t) for key, k, t in ASKS if key in prompt), ("again", prompt.strip()))
         if kind == "next":
             self.finish()
+        if kind in ("next", "fix") and self.auto_next and self.go_on():
+            return ""
         with self.lock:
             if kind == "again" and not self.stopping or kind == "ready" and self.auto_next and not self.stopping:
                 return ""  # 이 부품을 시작할 때 손을 뺀 것을 확인했다. 끝날 때까지 이어서 한다
@@ -175,6 +187,30 @@ class Screen:
             if kind in ("ready", "next", "fix"):
                 self.t0 = time.time()
         return ("y" if yes else "") if kind == "height" else ("" if yes else "q")
+
+    def go_on(self) -> bool:
+        """연속으로 할 때 다음 부품을 스스로 시작할 때까지 기다린다. 「정지」를 누르면 False.
+
+        놓은 부품이 치워지고, 사진 두 장 사이에 아무것도 안 움직이면(손을 뺐으면) 3초를 센 뒤 시작한다. 세는 동안 무엇이든 움직이면 처음부터 다시 기다린다."""
+        with self.lock:
+            self.phase, self.still, self.spots, self.note, self.step = "wait", 0, [], "", ""
+        left = COUNT_S
+        while True:
+            time.sleep(1 if left < COUNT_S or not REAL else 0.3)
+            with self.lock:
+                if self.stopping or not self.auto_next:
+                    self.note = ""
+                    return False
+                if REAL and not self.still:
+                    left = COUNT_S
+                    self.note = self.note if "치우면" in self.note else "부품을 놓고 손을 빼면 이어서 해요" + (f" ({self.why.split(' 겹쳐')[0][:60]})" if self.why else "")
+                    continue
+                if left <= 0:
+                    self.phase, self.note, self.why, self.t0 = "run", "", "", time.time()
+                    return True
+                self.note = f"{left}초 뒤에 움직여요. 손을 넣지 마세요"
+            beep()
+            left -= 1
 
     def reply(self, body: dict) -> dict:
         with self.lock:
@@ -197,17 +233,20 @@ class Screen:
                 return
             last, name = now["checks"][-1], now["name"]
             errs = [abs(c["error"]) for c in now["checks"] if not c["why"]]
-            good = not last["why"] and abs(last["error"]) <= P.FIX_OVER_DEG
+            good = not last["why"] and abs(last["error"]) <= P.OK_DEG
             self.results.append({"id": int(time.time() * 1000), "result": "ok" if good else "bad", "sec": max(1, round(time.time() - self.t0)), "kind": KIND.get(name, "nw"), "name": KO.get(name, name),
-                                 "score": round(1 - now["cost"], 2), "a": round(now["deg"], 1), "target": P.TARGET_DEG[name], "tol": P.FIX_OVER_DEG, "errs": [round(e, 1) for e in errs] or [0], "signed": None if last["why"] else round(last["error"], 1),
+                                 "score": round(1 - now["cost"], 2), "a": round(P.shown(name, now["deg"]), 1), "target": round(P.shown(name, P.TARGET_DEG[name]), 1), "tol": P.OK_DEG, "errs": [round(e, 1) for e in errs] or [0], "signed": None if last["why"] else round(last["error"], 1),
                                  "tries": len(now["checks"]) - 1, "turn": round(now["turn"], 1), "mm": last.get("mm"), "why": last["why"], "real": REAL, "before": now["before"], "after": now["after"]})
 
     # ---------- 로봇 작업 ----------
 
-    def start(self) -> dict:
+    def start(self, body: dict) -> dict:
         with self.lock:
+            if body.get("auto") is True and body.get("safe") is not True:
+                return {"ok": False}  # 연속으로 하면 연결하자마자 움직이므로 손을 뺐는지 먼저 확인받는다
             if self.thread and self.thread.is_alive():
                 return {"ok": False}
+            self.auto_next = body.get("auto") is True
             self.phase, self.why, self.step, self.lines, self.stopping, self.now, self.part = "run", "", "연결하는 중", [], False, None, None
             self.thread = threading.Thread(target=self.work, daemon=True)
             self.thread.start()
@@ -238,7 +277,7 @@ class Screen:
         while True:
             time.sleep(0.05)
             with self.lock:
-                camera, waiting = self.camera, self.phase == "ask" and self.ask and self.ask["kind"] != "height"
+                camera, waiting = self.camera, self.phase == "wait" or self.phase == "ask" and self.ask and self.ask["kind"] != "height"
             if camera is None:
                 time.sleep(0.2)
                 continue
@@ -266,6 +305,15 @@ class Screen:
             except Exception as e:  # noqa: BLE001 실시간 화면이 안 되어도 로봇 작업은 이어 간다
                 builtins.print("실시간 화면:", e)
                 time.sleep(2)
+
+
+def beep() -> None:
+    """움직이기 전에 소리로 알린다. 윈도우에서만 난다."""
+    try:
+        import winsound
+        winsound.Beep(1200, 150)
+    except (ImportError, RuntimeError):
+        pass
 
 
 S = Screen()
@@ -347,7 +395,7 @@ def connect_hooks() -> None:
         S.put("pick", drawn)
         before = keep(drawn, "before")
         with S.lock:
-            S.part = {"name": KO.get(part["name"], part["name"]), "deg": round(part["deg"], 1), "turn": round(job["turn"], 1), "target": P.TARGET_DEG[part["name"]], "error": None, "mm": None, "why": ""}
+            S.part = {"name": KO.get(part["name"], part["name"]), "deg": round(P.shown(part["name"], part["deg"]), 1), "turn": round(job["turn"], 1), "target": round(P.shown(part["name"], P.TARGET_DEG[part["name"]]), 1), "error": None, "mm": None, "why": ""}
             S.now = {"name": part["name"], "deg": part["deg"], "turn": job["turn"], "cost": part.get("table", {}).get(part["name"], 0.0), "checks": [], "before": before, "after": ""}
             if not REAL:
                 S.t0 = time.time()
@@ -449,12 +497,12 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             return self.answer({"ok": False}, 400)
         if self.path == "/api/start":
-            return self.answer(S.start())
+            return self.answer(S.start(body))
         if self.path == "/api/answer":
             return self.answer(S.reply(body))
         if self.path == "/api/stop":
             with S.lock:
-                S.stopping = S.phase == "run"
+                S.stopping, S.auto_next = S.phase in ("run", "wait"), False
             return self.answer({"ok": True})
         self.answer({"ok": False}, 404)
 
@@ -480,7 +528,7 @@ def main() -> None:
             time.sleep(1)
         except KeyboardInterrupt:
             with S.lock:
-                moving = S.phase == "run"
+                moving = S.phase in ("run", "wait")
                 if S.ask:
                     S.answer = "no"
                     S.lock.notify_all()

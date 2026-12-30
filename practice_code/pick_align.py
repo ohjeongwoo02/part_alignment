@@ -9,7 +9,7 @@
       부품: hub(허브)  motor(스텝모터)  stator(스테이터)  eraser(지우개, 시험용)
       deg=30                            연습에서 부품을 놓는 각도
       check                             놓고 홈으로 온 뒤 다시 찍어 몇 도 틀어졌는지 재고 captures/angle_log.csv에 한 줄 더한다
-                                        2°보다 틀어졌으면 다시 집어 맞춘다. 두 번까지
+                                        1°보다 틀어졌으면 다시 집어 맞춘다. 두 번까지
       over                              집지 않는다. 그리퍼 가운데를 부품 가운데 위 2 cm에 세워 얼마나 벗어나는지 눈으로 본다
       twice                             네모난 부품은 적지 않아도 이렇게 한다. 제자리에서 한 번 물었다 놓고 다시 찍은 뒤 집는다. 물면서 돌아간 각도까지 넣어 돌리므로 더 정확하고, 30초쯤 더 걸린다
       python pick_align.py stator real center
@@ -48,16 +48,20 @@ robot_view = importlib.import_module("robot_view")  # 관절값으로 팔 자세
 gripper_io = importlib.import_module("gripper_io")  # 여닫기는 D8 파일을 그대로 쓴다
 
 # ---------- 바꿔 쓰는 값 ----------
-TARGET_DEG = {"hub": 0, "motor": 0, "stator": 0, "eraser": 0}  # 놓을 때 방향. 0이면 로봇 베이스 +X
-PLACE_XY = (282.5, -10.0)                                      # 벨트에 놓을 자리 (로봇 좌표 mm)
+# 작업대에 붙인 각도기 용지에 맞춘다. 12/30 사진 석 장에서 용지의 선을 재서 구했다. 용지를 다시 붙이면 다시 재야 한다
+FRONT_DEG = -97.4          # 용지의 0° 화살표가 로봇 베이스 +X에서 돌아간 각도. 용지에 X+라고 적혀 있지만 사진 오른쪽(로봇 -Y 쪽)을 향해 붙어 있다. 부품 앞을 이쪽으로 놓는다
+PLACE_XY = (317.7, -22.3)  # 놓는 자리. 용지 ② 원의 가운데 (로봇 좌표 mm). rotation_check의 사진 좌표로는 (311, -7)이다
+SUPPLY_XY = (283.3, -211.1)  # 집는 자리. 용지 ① 원의 가운데. 여기가 아니어도 카메라에 보이면 집는다
+TARGET_DEG = {name: FRONT_DEG for name in ("hub", "motor", "stator", "eraser")}  # 놓을 때 방향 (로봇 베이스 각도). 코드 안의 각도는 모두 로봇 베이스 기준이고, 화면에는 shown으로 바꿔 보인다
 GRIP_PRESET = {"stator": 5, "hub": 6, "motor": 7, "eraser": 3}  # JRT GUI에 저장한 파지 위치 번호 (1 컵, 2 인형, 4 다 오므림)
 GRIPPER_DOS = (1, 0, 2, 3)  # 그리퍼 입력 1~4에 물린 로봇 DO 번호. 우리 로봇은 DO 0과 1이 서로 바뀌어 물려 있다(12/29 확인)
 CLOSE_WAIT_S = {"eraser": 10.0}  # 닫기 신호 뒤 들기까지 기다리는 시간. 파지 3번(지우개)은 속도 10%라 오래 걸린다
-CLOSE_WAIT_ELSE = 6.0
+CLOSE_WAIT_ELSE = 4.0     # 파지 5~7번. 덜 물린 채 들리면 늘린다. 12/30에 6초에서 줄였다
+OPEN_WAIT_S = (1.8, 1.4)  # 열기 신호를 두 번 보낸다. 첫 신호 뒤, 두 번째 신호 뒤 기다리는 시간. 끝까지 여는 데 1.3초
 WAIT_PRESET = 1            # 다 벌리는 대기 위치 번호
 OPEN_MM = 110.0            # 다 벌렸을 때 세 턱 안쪽 지름
-TRAVEL_MM_S, NEAR_MM_S = 60.0, 40.0  # 옮길 때, 내리고 올릴 때 속도
-SAFE_Z = 0.0               # 옮길 때 손가락 끝 높이 (로봇 좌표 mm)
+TRAVEL_MM_S, NEAR_MM_S = 60.0, 40.0  # 옮기고 올릴 때, 내려갈 때 속도. 60은 robot.json의 상한이다
+SAFE_Z = -30.0             # 옮길 때 손가락 끝 높이 (로봇 좌표 mm)
 # ---------- 잘 안 바꾸는 값 ----------
 GRIP_DEPTH = {"eraser": 16.0, "motor": 20.0}  # 몸통 윗면에서 손가락 끝까지 내려가는 깊이. 모터는 10이면 위쪽만 물려 놓을 때 떨어졌다(12/30)
 DEPTH_ELSE = 6.0           # 나머지 부품. 실제 장비에서 16은 약 1 cm 낮았다(12/29)
@@ -69,11 +73,12 @@ WRIST_DEG = (-150.0, 150.0)
 JAW_W, JAW_T, CLOSED_MM = 14.0, 8.0, 35.0
 FINGER_MM = 296.0          # 플랜지~손가락 끝 길이. 12/29 실제 장비에서 벌린 손끝이 작업대에 거의 닿은 자리로 계산했다 (길어야 296)
 OVER_MM = 20.0             # over에서 부품 맨 위와 손가락 끝 사이
-FIX_OVER_DEG = 2.0         # check에서 이보다 틀어졌으면 놓은 자리에서 다시 집어 맞춘다
+FIX_OVER_DEG = 1.0         # check에서 이보다 틀어졌으면 놓은 자리에서 다시 집어 맞춘다
+OK_DEG = 2.0               # 이 안이면 양품
 FIX_MAX = 2                # 다시 맞추는 최대 횟수
 CENTER_N = 5
 CENTER_WHERE = ("사진 가운데", "사진 왼쪽 위", "사진 왼쪽 아래", "사진 오른쪽 아래", "사진 오른쪽 위")  # 첫 자리는 가운데
-TURN_DEG_S = 30.0          # 직선 이동 중 가장 빨리 도는 관절의 속도 상한. 넘으면 이동을 늦춘다
+TURN_DEG_S = 45.0          # 직선 이동 중 가장 빨리 도는 관절의 속도 상한. 넘으면 이동을 늦춘다
 BEND_DEG = 10.0            # 팔꿈치나 손목이 곧게 펴진 자세에서 이만큼은 떨어져 있어야 한다
 SIM_KIND = {"hub": "oldham_disc", "motor": "motor", "stator": "tmed_stator", "eraser": "eraser"}
 
@@ -108,6 +113,11 @@ def look(eye: Eye, name: str, depth: np.ndarray, offset: tuple[float, float], re
     if len(things) != 1:
         raise Stop(f"물건이 {len(things)}개 보입니다. 공급 자리에 부품 하나만 두세요.")
     return look_auto(eye, things[0], refs) if refs else {**measure(name, things[0]), "thing": things[0]}
+
+
+def shown(name: str, deg: float) -> float:
+    """화면과 기록에 쓰는 각도. 용지의 0° 화살표가 0°, 위에서 봐서 반시계가 +다."""
+    return turn_deg(0.0, deg - FRONT_DEG, PARTS[name][1])
 
 
 def points(things: list[dict], me: dict) -> np.ndarray:
@@ -157,7 +167,7 @@ def choose(eye: Eye, limits, shot: tuple, parts: list[dict], why: list[str], off
     out = shot[0].copy()
     print(f"\n집을 수 있는 부품이 {len(ready)}개 있습니다")
     for n, (part, job) in enumerate(ready, 1):
-        print(f"  {n}번 {PARTS[part['name']][0]}: X {part['x']:.0f} Y {part['y']:.0f}, {part['deg']:.0f}°" + ("  ← 이것부터 집습니다" if n == 1 else ""))
+        print(f"  {n}번 {PARTS[part['name']][0]}: X {part['x']:.0f} Y {part['y']:.0f}, {shown(part['name'], part['deg']):.0f}°" + ("  ← 이것부터 집습니다" if n == 1 else ""))
         at = eye.to_pixel(part["x"], part["y"], eye.table_z(part["x"], part["y"]) + part["body"])
         cv2.circle(out, at, 34, (40, 40, 230), -1, cv2.LINE_AA)
         cv2.putText(out, str(n), (at[0] - 17, at[1] + 18), cv2.FONT_HERSHEY_SIMPLEX, 1.7, (255, 255, 255), 5, cv2.LINE_AA)
@@ -177,7 +187,7 @@ def look_auto(eye: Eye, thing: dict, refs: dict) -> dict:
         raise Stop(got["why"])
     name = got["name"]
     PARTS.setdefault(name, (name, float(refs[name]["period"])))
-    TARGET_DEG.setdefault(name, 0.0)
+    TARGET_DEG.setdefault(name, FRONT_DEG)
     GRIP_PRESET[name] = refs[name]["preset"]
     body, top = heights(thing["h"])
     part = {"name": name, "x": got["x"], "y": got["y"], "deg": turn_deg(0.0, got["deg"], PARTS[name][1]), "body": body, "top": top, "thing": thing, "auto": True, "table": got["table"]}
@@ -187,6 +197,7 @@ def look_auto(eye: Eye, thing: dict, refs: dict) -> dict:
         return part  # 따로 만든 규칙이 없거나 그 규칙으로는 못 쟀다
     if abs(other) > 5:
         raise Stop(f"두 가지 방법으로 잰 각도가 {abs(other):.0f}° 다릅니다. 부품이 바로 놓였는지 보세요.")
+    part["deg"] = turn_deg(0.0, part["deg"] + other / 2, PARTS[name][1])  # 두 방법은 틀리는 방향이 서로 달라, 가운데 값이 더 정확하다
     return part
 
 
@@ -342,8 +353,8 @@ def plan_at(eye: Eye, limits, part: dict, offset: tuple[float, float], tip_up: f
         return robot_io.Pose(xy[0], xy[1], z, (rx, ry, rz))
 
     steps = [("부품 위로", at(pick, SAFE_Z, rz_pick), TRAVEL_MM_S), ("집으러 내려가기", at(pick, z_pick, rz_pick), NEAR_MM_S), ("닫기", None, 0),
-             ("들기", at(pick, SAFE_Z, rz_pick), NEAR_MM_S), ("돌리면서 옮기기", at(place, SAFE_Z, rz_place), TRAVEL_MM_S),
-             ("놓으러 내려가기", at(place, z_place, rz_place), NEAR_MM_S), ("열기", None, 0), ("올라오기", at(place, SAFE_Z, rz_place), NEAR_MM_S)]
+             ("들기", at(pick, SAFE_Z, rz_pick), TRAVEL_MM_S), ("돌리면서 옮기기", at(place, SAFE_Z, rz_place), TRAVEL_MM_S),
+             ("놓으러 내려가기", at(place, z_place, rz_place), NEAR_MM_S), ("열기", None, 0), ("올라오기", at(place, SAFE_Z, rz_place), TRAVEL_MM_S)]
     if abs(turn) > 90:  # 한 번에 180° 가까이 돌면 로봇이 반대로 돌 수 있다. 가운데에서 한 번 나눈다
         middle = at(((pick[0] + place[0]) / 2, (pick[1] + place[1]) / 2), SAFE_Z, (rz_pick + rz_place) / 2)
         steps.insert(4, ("돌리면서 옮기기 (절반)", middle, TRAVEL_MM_S))
@@ -368,7 +379,7 @@ def plan_over(eye: Eye, part: dict, job: dict, offset: tuple[float, float]) -> l
 def plan_center(job: dict) -> list:
     """제자리에서 물었다 놓는 경유점. 옮기지 않는다."""
     s = job["steps"]
-    return [s[0], s[1], ("닫기", None, 0), ("열기", None, 0), ("올라오기", s[0][1], NEAR_MM_S)]
+    return [s[0], s[1], ("닫기", None, 0), ("열기", None, 0), ("올라오기", s[0][1], TRAVEL_MM_S)]
 
 
 def fit_center(rows: list[dict], old: dict | None) -> dict:
@@ -442,7 +453,7 @@ def check_arm(limits, joints, steps: list, finger_mm: float) -> list:
     return out
 
 
-robot_io.HOME_SPEED_DEG_S, robot_io.HOME_ACCEL_DEG_S2 = 10.0, 20.0  # 홈으로 돌아가는 관절 속도(°/s)와 가속도. D6의 5, 10에서 올렸다
+robot_io.HOME_SPEED_DEG_S, robot_io.HOME_ACCEL_DEG_S2 = 20.0, 40.0  # 홈으로 돌아가는 관절 속도(°/s)와 가속도. D6의 5, 10에서 올렸다
 NOW = {"name": ""}  # 지금 다루는 부품
 
 
@@ -462,11 +473,11 @@ def run(robot, limits, gripper, steps: list, real: bool, ask, world=None, ask_at
             holding = True  # 신호를 보내다 멈춰도 잡고 있다고 본다
             (gripper.grip if close else gripper.release)()
             if real:
-                time.sleep(CLOSE_WAIT_S.get(NOW["name"], CLOSE_WAIT_ELSE) if close else gripper_io.GRIP_WAIT_S + 1)
+                time.sleep(CLOSE_WAIT_S.get(NOW["name"], CLOSE_WAIT_ELSE) if close else OPEN_WAIT_S[0])
                 if not close:  # 열기 신호를 놓친 적이 있다(12/29). 한 번 더 껐다 켠다. 이미 열렸으면 움직이지 않는다
                     gripper._now = [None] * len(gripper._dos)
                     gripper.release()
-                    time.sleep(gripper_io.GRIP_WAIT_S)
+                    time.sleep(OPEN_WAIT_S[1])
             else:
                 (world.grip if close else world.release)(tip)
             holding = close
@@ -511,14 +522,14 @@ def save_turn(name: str, real: bool, before: float, job: dict, found: dict, atte
     with path.open("a", newline="", encoding="utf-8-sig" if new else "utf-8") as f:
         w = csv.writer(f)
         if new:
-            w.writerow(["시각", "장비", "부품", "다시 맞춘 횟수", "놓기 전 각도", "돌린 각도", "집을 때 손목", "놓을 때 손목", "오차"])
+            w.writerow(["시각", "장비", "부품", "다시 맞춘 횟수", "놓기 전 각도(로봇 기준)", "돌린 각도", "집을 때 손목", "놓을 때 손목", "오차"])
         w.writerow([datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "실제" if real else "연습", name, attempt, round(before, 2), round(job["turn"], 1), round(job["rz"][0], 1), round(job["rz"][1], 1), found.get("error", "")])
 
 
 def save_squeeze(name: str, real: bool, before: dict, after: dict, job: dict) -> None:
     """제자리에서 한 번 물었을 때 부품이 얼마나 밀리고 돌았는지. 파지 방법을 비교하는 자료다."""
     moved, turned = math.dist((before["x"], before["y"]), (after["x"], after["y"])), turn_deg(before["deg"], after["deg"], PARTS[name][1])
-    row = {"시각": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "장비": "실제" if real else "연습", "부품": name, "부품 각도": round(before["deg"], 2),
+    row = {"시각": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "장비": "실제" if real else "연습", "부품": name, "부품 각도": round(shown(name, before["deg"]), 2),
            "턱 각도(부품 기준)": round((job["rz"][0] + JAW0_DEG - before["deg"]) % 120, 1), "손끝 높이_mm": round(job["tip_up"], 1), "닿는 거리 차이_mm": round(job["gap"], 2),
            "밀린 거리_mm": round(moved, 2), "돈 각도": round(turned, 2)}
     path = HERE / "captures" / "squeeze_log.csv"
@@ -535,9 +546,9 @@ def save_squeeze(name: str, real: bool, before: dict, after: dict, job: dict) ->
 
 def save_check(name: str, real: bool, part: dict, job: dict, found: dict) -> None:
     """한 줄 저장하고, 이번 실행에서 같은 부품을 잰 결과를 모아 보여 준다."""
-    row = {"시각": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "장비": "실제" if real else "연습", "부품": name, "놓기 전 각도": part["deg"],
-           "목표 각도": TARGET_DEG[name], "돌린 각도": round(job["turn"], 1), "비켜 집은 거리_mm": round(math.dist(job["grip"], (part["x"], part["y"])), 1),
-           "놓은 각도": found.get("deg", ""), "오차": found.get("error", ""), "자리 차이_mm": found.get("mm", ""), "이유": found["why"]}
+    row = {"시각": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "장비": "실제" if real else "연습", "부품": name, "놓기 전 각도": round(shown(name, part["deg"]), 2),
+           "목표 각도": round(shown(name, TARGET_DEG[name]), 2), "돌린 각도": round(job["turn"], 1), "비켜 집은 거리_mm": round(math.dist(job["grip"], (part["x"], part["y"])), 1),
+           "놓은 각도": round(shown(name, found["deg"]), 2) if "deg" in found else "", "오차": found.get("error", ""), "자리 차이_mm": found.get("mm", ""), "이유": found["why"]}
     path = HERE / "captures" / "angle_log.csv"
     new = not path.exists()
     with path.open("a", newline="", encoding="utf-8-sig" if new else "utf-8") as f:
@@ -549,7 +560,7 @@ def save_check(name: str, real: bool, part: dict, job: dict, found: dict) -> Non
     if found["why"]:
         print(f"\n확인: 각도를 재지 못했습니다 ({found['why']})")
     else:
-        print(f"\n확인: 놓은 각도 {found['deg']:.1f}°, 목표와 {found['error']:+.1f}° 차이, 자리 {found['mm']:.0f} mm 차이")
+        print(f"\n확인: 놓은 각도 {shown(name, found['deg']):.1f}°, 목표와 {found['error']:+.1f}° 차이, 자리 {found['mm']:.0f} mm 차이")
     e = [x for x in RESULTS if x != ""]
     if e:
         print(f"  지금까지 {len(RESULTS)}번 중 {len(e)}번 잼. 오차 크기 평균 {sum(map(abs, e)) / len(e):.1f}°, 가장 큰 오차 {max(map(abs, e)):.1f}°, 한쪽 쏠림 {sum(e) / len(e):+.1f}°, ±2° 안 {sum(abs(x) <= 2 for x in e)}번")
@@ -637,9 +648,9 @@ def main() -> None:
             print("연습입니다. 아무것도 움직이지 않습니다.")
             deg = next((float(a[4:]) for a in args if a.startswith("deg=")), 25.0)
             world = sim.World(eye.floor, eye, offset, 1)
-            world.items = [{"kind": SIM_KIND[name], "x": 285.0, "y": -170.0, "deg": deg, "slip": [0.0]}]
+            world.items = [{"kind": SIM_KIND[name], "x": SUPPLY_XY[0], "y": SUPPLY_XY[1], "deg": deg + FRONT_DEG, "slip": [0.0]}]
             if auto and not names:  # 이름을 안 적으면 세 부품을 함께 놓는다
-                world.items = [{"kind": SIM_KIND[n], "x": x, "y": y, "deg": deg + turn, "slip": [0.0]} for n, x, y, turn in (("motor", 330.0, -190.0, 100.0), ("stator", 240.0, -130.0, 0.0), ("hub", 240.0, -225.0, 50.0))]
+                world.items = [{"kind": SIM_KIND[n], "x": x, "y": y, "deg": deg + turn + FRONT_DEG, "slip": [0.0]} for n, x, y, turn in (("motor", 330.0, -190.0, 100.0), ("stator", 240.0, -130.0, 0.0), ("hub", 240.0, -225.0, 50.0))]
         robot = robot_io.connect(real, limits)
         gripper = gripper_io.connect_gripper(real, limits, robot, name)
         first, over = True, "over" in args
@@ -677,7 +688,7 @@ def main() -> None:
             if real and not over:
                 keep_shot(shot, name, "before")
             photo = save_photo(shot[0], eye, part, job)
-            print(f"\n{PARTS[name][0]}: X {part['x']:.0f} Y {part['y']:.0f}, 지금 {part['deg']:.1f}° → {side(job['turn'])} 돌려 {TARGET_DEG[name]}°로 놓기" if not over else f"\n{PARTS[name][0]} 가운데: X {part['x']:.0f} Y {part['y']:.0f}. 집지 않고 그 위에 섭니다")
+            print(f"\n{PARTS[name][0]}: X {part['x']:.0f} Y {part['y']:.0f}, 지금 {shown(name, part['deg']):.1f}° → {side(job['turn'])} 돌려 {shown(name, TARGET_DEG[name]):.0f}°로 놓기" if not over else f"\n{PARTS[name][0]} 가운데: X {part['x']:.0f} Y {part['y']:.0f}. 집지 않고 그 위에 섭니다")
             print(f"  몸통 높이 {part['body']:.0f} mm, 턱이 닿는 지름 {job['radius'] * 2:.0f} mm, 닿는 거리 차이 {job['gap']:.1f} mm, 손끝 높이 {job['tip_up']:.0f} mm, 손목 {job['rz'][0]:.0f}° → {job['rz'][1]:.0f}°\n  사진: {photo}")
 
             def measured() -> bool:
