@@ -12,7 +12,7 @@
 4. 집어서 옮기며 돌리고, 정해진 방향으로 놓는다.
 5. 다시 찍어 몇 도 틀어졌는지 잰다. 2°를 넘으면 그 자리에서 다시 집어 맞춘다(최대 2번).
 
-네모난 부품은 집기 전에 제자리에서 한 번 물었다 놓고 다시 찍는다. 물면서 돌아간 각도까지 계산에 넣기 위해서다.
+둥글지 않은 부품은 집기 전에 제자리에서 한 번 물었다 놓고 다시 찍는다. 물면서 돌아간 각도까지 계산에 넣기 위해서다.
 
 ## 실행
 
@@ -24,10 +24,21 @@ python pick_align.py auto real check
 |---|---|
 | `python pick_align.py auto hub` | 연습. 로봇 없이 계산만 한다. `hub` 대신 `stator`, `motor`, `eraser` |
 | `python pick_align.py auto real check` | 실제 로봇. 부품 이름을 적지 않아도 알아보고, 놓은 뒤 오차를 잰다 |
+| `python pick_align.py auto motor real check` | 여러 부품 가운데 모터만 집는다 |
+| `python pick_align.py auto` | 연습. 세 부품을 함께 놓고 고르는 것을 본다 |
 | `python pick_align.py auto real over` | 집지 않고 부품 2 cm 위에 선다. 그리퍼 가운데가 맞는지 눈으로 볼 때 |
 | `python pick_align.py stator real center` | 그리퍼 가운데 맞추기. 아래 「보정」 |
 | `python go_home.py real` | 위로 곧게 올린 뒤 홈 자세로 보낸다 |
 | `python new_part.py 이름 파지번호` | 새 부품을 사진 한 장으로 등록한다 |
+
+### 화면으로 하기
+
+```bash
+python screen.py          # 연습. 가짜 부품 세 개로 화면을 본다
+python screen.py real     # 실제 카메라와 로봇
+```
+
+브라우저에 화면이 열린다. 카메라가 보는 모습이 실시간으로 나오고, Enter 대신 버튼으로 한다. 집는 방법은 `python pick_align.py auto real check`와 같다. 부품을 한 번 시작하면 한 번 물었다 다시 집기와 틀어졌을 때 다시 맞추기는 묻지 않고 이어서 한다. 관리자 화면에는 작업 화면에서 한 결과가 쌓인다. 엔지니어 화면은 아직 연습용이라 바꾼 값이 로봇에 들어가지 않는다.
 
 `check` 뒤에 `twice`를 붙이면 둥근 부품도 한 번 물었다 놓고 다시 찍는다.
 
@@ -48,7 +59,7 @@ python pick_align.py auto real check
 
 1. 로봇을 홈 자세로 보낸다.
 2. 작업대를 비우고 `code/D5`에서 `python 1_capture_scene.py new`로 빈 작업대를 찍는다. 작업대나 홈 자세가 바뀌었을 때만 다시 한다.
-3. 부품 하나를 놓는다. 놓을 자리(X 282.5, Y -10) 둘레는 비운다.
+3. 부품을 놓는다. 여러 개면 가운데끼리 85 mm 넘게 띄운다. 집기 쉬운 것부터 스스로 골라 하나씩 집고, 모르는 물건이나 손가락이 들어갈 자리가 없는 것은 건너뛴다. 놓을 자리(X 282.5, Y -10) 둘레 7 cm는 비운다.
 4. 위 명령을 실행하고, 펜던트에서 `hcr_bridge.script`를 켠다.
 5. 화면의 사진에서 부품 이름, 빨간 화살표(부품 방향), 노란 네모(손가락 자리)를 보고 Enter를 누른다. Enter가 아닌 것을 누르면 움직이지 않는다.
 6. 첫 부품은 위에서 한 번 멈춘다. 손끝이 부품보다 8~9 cm 위에 있으면 `y`를 누른다. 두 번째부터는 멈추지 않는다.
@@ -88,6 +99,7 @@ python pick_align.py auto real check
 
 - 부품마다 1~3번 해 본 값이라 아직 정확도라고 하기에는 적다.
 - 스텝모터는 143° 이상 돌린 두 번만 3°쯤 틀어졌다. 까닭은 찾는 중이다.
+- 부품이 사진 가장자리에 있어 커넥터나 단자대가 몸통에 가리면 앞을 알 수 없다. 이때는 추측하지 않고 멈춘다. 사진 가운데 쪽으로 옮긴다.
 - 2°를 넘으면 다시 맞추는 기능은 연습으로만 확인했다.
 
 ## 기록 (`captures/`)
@@ -98,12 +110,15 @@ python pick_align.py auto real check
 | `turn_log.csv` | 돌린 각도, 손목 각도와 오차 |
 | `squeeze_log.csv` | 한 번 물었을 때 밀린 거리와 돈 각도 |
 | `pick_align.png`, `placed.png` | 마지막으로 집기 전, 놓은 뒤 사진 |
+| `choose.png` | 여러 개일 때 집을 순서를 번호로 적은 사진 |
+| `shots/` | 매번 집기 전(`before`), 한 번 문 뒤(`squeezed`), 놓은 뒤(`placed`) 컬러와 깊이 사진. 실제 장비에서만 남긴다 |
 
 ## 파일
 
 | 파일 | 하는 일 |
 |---|---|
 | `pick_align.py` | 전체 순서, 잡을 자리와 경로 계산, 로봇 이동, 확인 |
+| `screen.py`, `screen.html` | 작업 화면. `pick_align.py`를 그대로 부르고 사진과 버튼만 잇는다 |
 | `anypart.py` | 부품 알아보기, 각도 재기, 안 돌아가는 턱 각도 찾기 |
 | `part_angle.py` | 깊이 사진에서 부품 찾기. 홈, 단자대, 커넥터로도 각도를 재서 `anypart.py`와 맞는지 본다 |
 | `new_part.py` | 새 부품 등록 |
@@ -113,8 +128,6 @@ python pick_align.py auto real check
 | `sim.py` | 연습용 가짜 작업대 |
 | `vision.py` | 원 맞추기 같은 계산. 다른 파일이 불러 쓴다 |
 
-`team-robot-lab/project/practice`에서 실행한다. 로봇, 그리퍼, 카메라 파일은 `team-robot-lab/code`의 D3, D5, D6, D8을 불러 쓰므로 **이 폴더만으로는 실행되지 않는다.**
+이 저장소(`part_alignment`)와 수업 저장소(`team-robot-lab`)를 **같은 폴더 안에 나란히** 두고, `part_alignment/code`에서 실행한다. 로봇, 그리퍼, 카메라 파일은 `team-robot-lab/code`의 D3, D5, D6, D8을 불러 쓰므로 **이 폴더만으로는 실행되지 않는다.**
 
 `align.py`, `line_up.py`, `align_db.py`, `settings.json`은 전에 만든 것이다. 배선 순서와 그리퍼 길이, 보정값이 반영되지 않았으니 **실제 로봇에서 실행하지 않는다.**
-
-

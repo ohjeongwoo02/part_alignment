@@ -85,8 +85,8 @@ class Eye(vision.Camera):
             on = (labels == i) & np.isfinite(z)
             px, py, pz = x[on], y[on], z[on]
             cx, cy = float((px.min() + px.max()) / 2), float((py.min() + py.max()) / 2)
-            left, top, w, tall, _ = stats[i]
-            things.append({"x": cx, "y": cy, "px": px, "py": py, "at": np.nonzero(on), "h": pz - self.table_z(cx, cy),
+            near = np.isfinite(z) & (np.abs(x - cx) < 60) & (np.abs(y - cy) < 60)  # 바닥까지 포함한 둘레의 모든 점. 가려서 안 보인 곳을 아는 데 쓴다
+            things.append({"x": cx, "y": cy, "px": px, "py": py, "ax": x[near], "ay": y[near], "at": np.nonzero(on), "h": pz - self.table_z(cx, cy),
                            "edge": bool((self.blind & (labels == i)).any())})
         return things
 

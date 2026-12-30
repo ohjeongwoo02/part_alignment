@@ -20,6 +20,8 @@ FULL_MM = 6.0            # 높이가 이만큼 다르면 완전히 다른 칸으
 COST_MAX = 0.30          # 겹쳐 본 차이(0 똑같음 ~ 1 다름)가 이보다 크면 모르는 부품
 FLAT_MM = 0.8            # 턱이 닿는 거리가 각도에 따라 이보다 덜 변하면 평평한 것으로 본다
 GAP_MIN = 0.10           # 둘째로 비슷한 부품과 이만큼은 차이 나야 한다
+TURN_GAP_MM = 1.0        # 다른 방향으로 놓였다고 볼 때보다 높이가 이만큼은 더 잘 맞아야 한다 (두 방향이 다르게 보일 곳의 평균)
+TURN_MIN = 40            # 두 방향이 다르게 보일 곳이 이 칸 수(10 mm²)보다 적게 보이면 방향을 정하지 않는다
 
 
 def grid(x: np.ndarray, y: np.ndarray, h: np.ndarray) -> np.ndarray:
@@ -45,10 +47,23 @@ def turned(ref: np.ndarray, deg: float, dx: float, dy: float) -> np.ndarray:
     return cv2.warpAffine(ref, m, ref.shape[::-1], flags=cv2.INTER_LINEAR)
 
 
-def cost(seen: np.ndarray, ref: np.ndarray, deg: float, dx: float = 0.0, dy: float = 0.0) -> float:
-    """두 지도가 얼마나 다른지. 0이면 똑같고 1이면 전혀 다르다. 둘 중 하나라도 부품이 있는 칸만 본다."""
+def visible(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """사진에 점이 찍힌 칸. 부품 몸통에 가려 안 찍힌 칸은 False다. x, y는 부품과 둘레 바닥의 모든 점."""
+    out = np.zeros((2 * HALF, 2 * HALF), np.uint8)
+    i, j = np.round(y / CELL_MM + HALF).astype(int), np.round(x / CELL_MM + HALF).astype(int)
+    ok = (i >= 0) & (i < 2 * HALF) & (j >= 0) & (j < 2 * HALF)
+    out[i[ok], j[ok]] = 1
+    return cv2.morphologyEx(out, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)) > 0  # 드문드문 빈 칸은 잡음이라 메운다
+
+
+def cost(seen: np.ndarray, ref: np.ndarray, deg: float, dx: float = 0.0, dy: float = 0.0, known: np.ndarray | None = None) -> float:
+    """두 지도가 얼마나 다른지. 0이면 똑같고 1이면 전혀 다르다. 둘 중 하나라도 부품이 있는 칸만 본다. 가려서 안 보인 칸(known이 False)은 세지 않는다."""
     r = turned(ref, deg, dx, dy)
     on = (seen > LOW_MM) | (r > LOW_MM)
+    if known is not None:
+        on &= known
+    if not on.any():
+        return 1.0
     return float(np.minimum(np.abs(seen - r)[on], FULL_MM).mean() / FULL_MM)
 
 
@@ -63,18 +78,20 @@ def feature(m: np.ndarray) -> np.ndarray:
     return np.minimum(np.abs(m - ring[RADIUS]), FULL_MM) / FULL_MM
 
 
-def feature_cost(seen: np.ndarray, seen_w: np.ndarray, ref: np.ndarray, ref_w: np.ndarray, deg: float, dx: float, dy: float) -> float:
+def feature_cost(seen: np.ndarray, seen_w: np.ndarray, ref: np.ndarray, ref_w: np.ndarray, deg: float, dx: float, dy: float, known: np.ndarray | None = None) -> float:
     """cost와 같지만 방향을 알려 주는 칸을 무겁게 본다. 각도를 잘게 맞출 때 쓴다."""
     r, w = turned(ref, deg, dx, dy), np.maximum(turned(ref_w, deg, dx, dy), seen_w)
+    if known is not None:
+        w = w * known
     return float((np.minimum(np.abs(seen - r), FULL_MM) * w).sum() / (w.sum() * FULL_MM + 1e-6))
 
 
-def sharpen(seen: np.ndarray, ref: np.ndarray, deg: float, dx: float, dy: float) -> float:
-    """가운데는 두고 각도만 다시 잰다. 한 바퀴를 3°마다 보고 가장 좋은 곳에서 0.1°까지 줄인다."""
+def sharpen(seen: np.ndarray, ref: np.ndarray, deg: float, dx: float, dy: float, known: np.ndarray | None = None) -> float:
+    """가운데는 두고 각도만 다시 잰다. fit이 찾은 각도 둘레 ±9°만 본다."""
     sw, rw = feature(turned(seen, 0, -dx, -dy)), feature(ref)
     sw = turned(sw, 0, dx, dy)
-    f = lambda d: feature_cost(seen, sw, ref, rw, d, dx, dy)
-    best = min(np.arange(0, 360, 3.0), key=f)
+    f = lambda d: feature_cost(seen, sw, ref, rw, d, dx, dy, known)
+    best = min(np.arange(deg - 9, deg + 9.01, 1.5), key=f)
     around = np.arange(best - 6, best + 6.01, 0.25)
     v = np.array([f(d) for d in around])
     k = int(v.argmin())
@@ -83,30 +100,48 @@ def sharpen(seen: np.ndarray, ref: np.ndarray, deg: float, dx: float, dy: float)
     return float(around[k] + (np.clip(-c1 / (2 * c2), -1, 1) if c2 > 1e-6 else 0))
 
 
-def fit(seen: np.ndarray, ref: np.ndarray) -> tuple[float, float, float, float]:
-    """가장 잘 겹치는 (차이, 각도, dx, dy). 6°마다 훑고, 좋은 자리 넷에서 점점 잘게 찾는다."""
-    rough = sorted((cost(seen, ref, d), d) for d in range(0, 360, 6))[:12]
+def versus(seen: np.ndarray, ref: np.ndarray, a: tuple, b: tuple, known: np.ndarray | None) -> float:
+    """a 방향이 b 방향보다 얼마나 잘 맞는지(mm). 두 방향의 높이가 서로 다르게 보여야 할 곳만 비교한다. 그런 곳이 가려졌으면 0."""
+    ra, rb = turned(ref, *a[1:]), turned(ref, *b[1:])
+    on = np.abs(ra - rb) > 4
+    if known is not None:
+        on &= known
+    on = cv2.morphologyEx(on.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0  # 테두리의 가는 줄은 자리가 조금 어긋난 것이라 뺀다
+    if on.sum() < TURN_MIN:
+        return 0.0
+    miss = lambda m: float(np.minimum(np.abs(seen - m)[on], FULL_MM).mean())
+    return miss(rb) - miss(ra)
+
+
+def fit(seen: np.ndarray, ref: np.ndarray, period: float = 360, known: np.ndarray | None = None) -> tuple[float, float, float, float, float]:
+    """가장 잘 겹치는 (차이, 각도, dx, dy)와, 둘째로 그럴듯한 방향보다 얼마나 잘 맞는지(mm). 6°마다 훑고, 좋은 자리 넷에서 점점 잘게 찾는다."""
+    rough = sorted((cost(seen, ref, d, known=known), d) for d in range(0, 360, 6))
     starts: list[float] = []
     for _, d in rough:
         if all(abs((d - s + 180) % 360 - 180) > 12 for s in starts):
             starts.append(d)
-    best = (9.0, 0.0, 0.0, 0.0)
-    for d in starts[:4]:
-        now, at, step = cost(seen, ref, d), [float(d), 0.0, 0.0], [3.0, 1.0, 1.0]
+    # 네모난 부품은 90°씩 돌린 자리가 다 비슷하므로, 가장 좋은 자리에서 90°씩 돌린 곳도 꼭 본다
+    ends = []
+    for d in dict.fromkeys([*starts[:4], *((rough[0][1] + q) % 360 for q in (90, 180, 270))]):
+        now, at, step = cost(seen, ref, d, known=known), [float(d), 0.0, 0.0], [3.0, 1.0, 1.0]
         while step[0] > 0.05:
             better = False
             for k in range(3):
                 for sign in (1, -1):
                     try_at = list(at)
                     try_at[k] += sign * step[k]
-                    c = cost(seen, ref, *try_at)
+                    c = cost(seen, ref, *try_at, known=known)
                     if c < now:
                         now, at, better = c, try_at, True
             if not better:
                 step = [v / 2 for v in step]
-        if now < best[0]:
-            best = (now, *at)
-    return best
+        ends.append((now, *at))
+    ends = [e for e in ends if e[0] < min(ends)[0] + 0.15]
+    far = lambda e, f: abs((e[1] - f[1] + period / 2) % period - period / 2) > 15
+    lead = lambda e: min((versus(seen, ref, e, f, known) for f in ends if far(e, f)), default=9.0)
+    leads = [lead(e) for e in ends]
+    best = max(range(len(ends)), key=lambda i: (round(leads[i], 1), -ends[i][0]))
+    return *ends[best], leads[best]
 
 
 def save_ref(name: str, x: np.ndarray, y: np.ndarray, h: np.ndarray, preset: int, period: int) -> None:
@@ -125,23 +160,26 @@ def recognize(thing: dict, refs: dict[str, dict]) -> dict:
     x, y, h = thing["px"], thing["py"], np.asarray(thing["h"])
     cx, cy = middle(x, y, h)
     seen = grid(x - cx, y - cy, h)
+    known = visible(thing["ax"] - cx, thing["ay"] - cy) if "ax" in thing else None
     found = {}
     for name, ref in refs.items():
         i, j = np.nonzero(ref["map"] > LOW_MM)  # 기준의 가운데와 겹치기 시작할 가운데는 다를 수 있다
         off = np.array([(HALF - j.mean()) * CELL_MM, (HALF - i.mean()) * CELL_MM])
         centred = turned(ref["map"], 0.0, *off)
-        c, deg, dx, dy = fit(seen, centred)
+        c, deg, dx, dy, lead = fit(seen, centred, ref["period"], known)
         if c < COST_MAX:
-            deg = sharpen(seen, centred, deg, dx, dy)
+            deg = sharpen(seen, centred, deg, dx, dy, known)
         a = math.radians(deg)
         back = np.array([math.cos(a) * off[0] - math.sin(a) * off[1], math.sin(a) * off[0] + math.cos(a) * off[1]])
-        found[name] = {"cost": c, "deg": deg, "x": cx + dx + back[0], "y": cy + dy + back[1]}
+        found[name] = {"cost": c, "lead": lead, "deg": deg, "x": cx + dx + back[0], "y": cy + dy + back[1]}
     order = sorted(found, key=lambda n: found[n]["cost"])
     table = {n: round(found[n]["cost"], 3) for n in order}
     if not order or found[order[0]]["cost"] > COST_MAX:
         return {"why": f"아는 부품이 아닙니다. 겹쳐 본 차이: {table}", "table": table}
     if len(order) > 1 and found[order[1]]["cost"] - found[order[0]]["cost"] < GAP_MIN:
         return {"why": f"어느 부품인지 뚜렷하지 않습니다. 겹쳐 본 차이: {table}", "table": table}
+    if found[order[0]]["lead"] < TURN_GAP_MM:
+        return {"why": f"{order[0]}인 것은 알겠지만 어느 쪽이 앞인지 뚜렷하지 않습니다. 앞을 알려 주는 곳(커넥터, 단자대)이 가려졌을 수 있습니다. 사진 가운데 쪽으로 옮기세요.", "table": table}
     return {"name": order[0], **found[order[0]], "table": table, "why": ""}
 
 
