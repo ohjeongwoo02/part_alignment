@@ -24,7 +24,6 @@ from urllib.parse import urlparse
 
 import numpy as np
 
-import compare_run
 import pick_engine
 import tray_run
 
@@ -68,7 +67,6 @@ class App:
         self.lock = threading.Lock()
         self.run_all = _load(self.root / "gripper" / "2_run_all.py", "_main_app_run_all")
         self.tray = tray_run.Tray(self)
-        self.compare = compare_run.Compare(self)
 
     def _robot(self):
         robot_io = pick_engine.load_robot_io(self.root)
@@ -108,12 +106,11 @@ class App:
         return {"ok": True, "reason": "촬영 대기 자세에 도착했습니다."}
 
     def image_path(self, name: str) -> Path | None:
-        return self.root / "main" / "captures" / f"{name}.png" if name in ("tray", "tray_map", "tray_after", "compare_now") else None
+        return self.root / "main" / "captures" / f"{name}.png" if name in ("tray", "tray_map", "tray_after") else None
 
 
-GET_ROUTES = {"/api/tray": lambda app, body: app.tray.state(body), "/api/tray/cloud": lambda app, body: app.tray.cloud(body), "/api/compare": lambda app, body: app.compare.state(body)}
+GET_ROUTES = {"/api/tray": lambda app, body: app.tray.state(body), "/api/tray/cloud": lambda app, body: app.tray.cloud(body)}
 POST_ROUTES = {
-    "/api/compare/ref": lambda app, body: app.compare.shoot_ref(body), "/api/compare/shoot": lambda app, body: app.compare.shoot(body),
     "/api/home/go": App.go_home, "/api/tray/run": App.tray_run,
     "/api/tray/shoot": lambda app, body: app.tray.shoot(body), "/api/tray/pick": lambda app, body: app.tray.pick(body), "/api/tray/save": lambda app, body: app.tray.save(body),
     "/api/tray/load": lambda app, body: app.tray.load(body), "/api/tray/place": lambda app, body: app.tray.set_place(body), "/api/tray/here": lambda app, body: app.tray.here(body),

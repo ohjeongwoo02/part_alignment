@@ -7,7 +7,6 @@
   <link rel="stylesheet" href="app.css">
   <style>
     .bar a { color: var(--shell-ink); }
-    .bar-links { margin-left: auto; }
     .desk { max-width: 1500px; margin: 0 auto; padding: 1.25rem 1.5rem 6rem; display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(24rem, 1fr); gap: 1.25rem 1.75rem; align-items: start; }
     .desk > * { min-width: 0; }
     .wide { grid-column: 1 / -1; }
@@ -81,12 +80,12 @@
     .moving p { max-width: 70rem; }
     #ask ul { max-height: 45vh; overflow: auto; }
     [hidden] { display: none !important; }
-    @media (max-width: 1000px) { .desk { grid-template-columns: minmax(0, 1fr); } .stage { position: static; } .bar-links { margin-left: 0; } }
+    @media (max-width: 1000px) { .desk { grid-template-columns: minmax(0, 1fr); } .stage { position: static; } }
     @media (max-width: 520px) { .desk { padding-inline: 1rem; } .angle { grid-template-columns: 1fr; } .angle svg { max-width: 12rem; } .step { padding-left: 1.2rem; } .step-head { width: calc(100% + 2.4rem); margin-left: -2.4rem; } .step-note { display: none; } }
   </style>
 </head>
 <body>
-  <header class="bar"><div class="bar-title"><h1>여러 부품 정렬</h1><span id="mode" class="mode">모드 확인 중</span></div><p class="bar-links"><a href="compare.html">커플링 각도 비교</a></p></header>
+  <header class="bar"><div class="bar-title"><h1>여러 부품 정렬</h1><span id="mode" class="mode">모드 확인 중</span></div></header>
   <main class="desk">
     <section class="stage" aria-label="작업대 화면">
       <div class="tabs" id="tabs">
@@ -156,7 +155,7 @@
               <li>작업대에서 손을 뺍니다.</li>
             </ol>
             <button type="button" id="shoot" class="btn btn-primary">찍고 각도 재기</button>
-            <p class="hint">로봇은 움직이지 않습니다.<span id="cam-hint" hidden> 용지 맞춤 화면처럼 카메라를 쓰는 다른 프로그램은 먼저 끄세요.</span></p>
+            <p class="hint">로봇은 움직이지 않습니다.<span id="cam-hint" hidden> 카메라를 쓰는 다른 프로그램은 먼저 끄세요.</span></p>
           </div>
         </section>
 
