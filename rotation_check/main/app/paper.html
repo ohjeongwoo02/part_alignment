@@ -42,8 +42,8 @@
     const $ = id => document.getElementById(id), g = $("live").getContext("2d");
     const NAME = { pick: "집는 자리", place: "놓는 자리" };
     const HOW = {
-      pick: ["작업대 위의 부품과 종이를 치웁니다.", "「각도기 ①」을 초록 원에 맞춥니다. 빨간 X+ 화살표가 화면 위쪽을 봅니다.", "「맞았습니다」가 나오면 테이프로 붙이고 ②를 누릅니다."],
-      place: ["「각도기 ②」는 −90 눈금 쪽(아래쪽 자 그림)을 원에서 3 mm 남기고 잘라 냅니다. 자르지 않으면 ① 용지의 눈금을 가립니다.", "초록 원에 맞춥니다. 빨간 X+ 화살표가 화면 위쪽을 봅니다.", "「맞았습니다」가 나오면 테이프로 붙입니다."],
+      pick: ["「각도기 ①」을 글자가 화면에서 똑바로 보이게 놓습니다.", "용지의 십자선을 초록 십자선에 맞춥니다.", "「맞았습니다」가 나오면 테이프로 붙이고 ②를 누릅니다."],
+      place: ["「각도기 ②」도 글자가 똑바로 보이게 놓습니다. ① 용지의 원을 덮지 않게 합니다.", "용지의 십자선을 초록 십자선에 맞춥니다.", "「맞았습니다」가 나오면 테이프로 붙입니다."],
     };
     const MOVE = 2, TURN = 1;  // paper_live.py의 MOVE_OK_MM, TURN_OK_DEG
     let seq = -1, good = 0, step = "", last = Date.now(), done = false;
@@ -53,8 +53,8 @@
       if (!q.sure) return ["방향을 모르겠습니다.", "숫자를 가린 손이나 물건을 치우세요."];
       const out = [], far = Math.hypot(q.right, q.up) > MOVE;
       if (Math.abs(q.turn) > TURN) out.push(`${q.turn > 0 ? "↺ 반시계" : "↻ 시계"} 방향으로 ${Math.abs(q.turn).toFixed(1)}° 돌리세요`);
-      if (far && Math.abs(q.right) >= 1) out.push(`${q.right > 0 ? "→ 오른쪽" : "← 왼쪽"}으로 ${Math.abs(q.right).toFixed(0)} mm`);
-      if (far && Math.abs(q.up) >= 1) out.push(`${q.up > 0 ? "↑ 위쪽" : "↓ 아래쪽"}으로 ${Math.abs(q.up).toFixed(0)} mm`);
+      if (far && Math.abs(q.right) >= 1) out.push(`${q.right > 0 ? "→ 오른쪽" : "← 왼쪽"}으로 ${Math.abs(q.right).toFixed(1)} mm`);
+      if (far && Math.abs(q.up) >= 1) out.push(`${q.up > 0 ? "↑ 위쪽" : "↓ 아래쪽"}으로 ${Math.abs(q.up).toFixed(1)} mm`);
       return out;
     }
     function line(x0, y0, x1, y1, color, width, head) {
@@ -70,21 +70,32 @@
       g.setLineDash(dash || []); g.strokeStyle = color; g.lineWidth = width;
       g.beginPath(); g.arc(x, y, r, 0, 7); g.stroke(); g.setLineDash([]);
     }
+    function cross(x, y, r, deg, color) {  // 0°, 90°, 180°, −90°를 잇는 얇은 직선 두 개
+      for (const d of [0, 90]) {
+        const a = (deg + d) * Math.PI / 180, dx = r * Math.cos(a), dy = r * Math.sin(a);
+        line(x - dx, y + dy, x + dx, y - dy, color, 1);
+      }
+    }
     function draw(s, img) {
       const c = $("live"), r = s.r * s.scale;
-      [c.width, c.height] = s.size;
+      [c.width, c.height] = s.size.map(n => n * 2);  // 얇은 선이 번지지 않게 두 배로 그린다
+      g.scale(2, 2);
       g.drawImage(img, 0, 0);
       for (const name of ["pick", "place"]) {
-        const [x, y] = s.goal[name].px, q = s.sheets[name], now = name === s.step;
-        ring(x, y, r, now ? "#19c37d" : "#8fa3ad", now ? 3 : 1.5, [10, 7]);
-        line(x, y - r + 14, x, y - r - 2, now ? "#19c37d" : "#8fa3ad", 3, 9);
+        const [x, y] = s.goal[name].px, q = s.sheets[name], now = name === s.step, rr = r * (q ? q.size : 1);
+        const aim = now ? "#00a35c" : "#8fa3ad";
+        ring(x, y, rr, aim, 1, [10, 7]);
+        cross(x, y, r + 24, 90, aim);
         g.font = "700 17px 'Malgun Gothic', sans-serif"; g.textAlign = "center"; g.lineWidth = 4; g.strokeStyle = "#fff"; g.fillStyle = "#0b6b43";
         g.strokeText(NAME[name], x, y + r - 34); g.fillText(NAME[name], x, y + r - 34);
         if (!q) continue;
         const color = q.ok ? "#19c37d" : now ? "#ff7a00" : "#d9480f", a = q.deg * Math.PI / 180;
-        ring(q.u, q.v, r, color, 3);
-        if (q.sure) line(q.u, q.v, q.u + r * 0.8 * Math.cos(a), q.v - r * 0.8 * Math.sin(a), color, 3, 9);
-        if (now && Math.hypot(q.right, q.up) > MOVE) line(q.u, q.v, x, y, "#e01e5a", 5, 12);
+        ring(q.u, q.v, rr, color, 1);
+        if (q.sure) {
+          cross(q.u, q.v, rr, q.deg, color);
+          g.fillStyle = color; g.fillText("0°", q.u + (r + 14) * Math.cos(a), q.v - (r + 14) * Math.sin(a) + 6);
+        }
+        if (now && Math.hypot(q.right, q.up) > MOVE) line(q.u, q.v, x, y, "#e01e5a", 2, 8);
       }
     }
     function show(s) {
@@ -95,14 +106,15 @@
         document.querySelectorAll("[data-step]").forEach(b => b.setAttribute("aria-pressed", b.dataset.step === step));
       }
       good = !bad && q && q.ok ? good + 1 : 0;
-      const text = bad ? [bad] : good >= 3 ? ["✓ 맞았습니다", "움직이지 않게 테이프로 붙이세요."] : good ? ["거의 됐습니다", "손을 떼고 잠깐 기다리세요."] : advice(q);
+      const text = bad ? [bad] : good >= 3 ? ["✓ 맞았습니다", `남은 차이 ${Math.hypot(q.right, q.up).toFixed(1)} mm, ${Math.abs(q.turn).toFixed(1)}°`, "움직이지 않게 테이프로 붙이세요."] : good ? ["거의 됐습니다", "손을 떼고 잠깐 기다리세요."] : advice(q);
       say.className = "say" + (bad ? " fail" : good >= 3 ? " ok" : "");
       say.replaceChildren(...text.map(t => Object.assign(document.createElement("span"), { textContent: t })));
       if (!s.goal) return;
       const p = s.sheets.pick, goal = s.goal[s.step];
       $("other").textContent = s.warn || (s.step !== "place" ? "" : !p ? "① 집는 자리 용지는 지금 안 보입니다." : p.ok ? "① 집는 자리 용지는 그대로 맞습니다." : p.sure ? `① 집는 자리 용지가 ${Math.hypot(p.right, p.up).toFixed(1)} mm, ${Math.abs(p.turn).toFixed(1)}° 어긋나 있습니다.` : "① 집는 자리 용지의 숫자가 가려졌습니다.");
-      const rows = [["목표", `X ${goal.x.toFixed(1)}  Y ${goal.y.toFixed(1)} mm, 0°`]];
-      if (q) rows.push(["지금", `X ${q.x.toFixed(1)}  Y ${q.y.toFixed(1)} mm` + (q.sure ? `, ${q.base_deg.toFixed(1)}°` : "")]);
+      const rows = [["목표", `X ${goal.x.toFixed(1)}  Y ${goal.y.toFixed(1)} mm`]];
+      if (q) rows.push(["지금", `X ${q.x.toFixed(1)}  Y ${q.y.toFixed(1)} mm` + (q.sure ? `, 기울기 ${(-q.turn).toFixed(1)}°` : "")]);
+      if (q && q.sure) rows.push(["읽는 법", q.zero ? `로봇 각도 = 용지 눈금 ${q.zero > 0 ? "+" : "−"} ${Math.abs(q.zero)}°` : "로봇 각도 = 용지 눈금"], ["인쇄 크기", `${(q.size * 100).toFixed(0)}% (각도에는 영향 없음)`]);
       $("nums").replaceChildren(...rows.flatMap(([a, b]) => [Object.assign(document.createElement("dt"), { textContent: a }), Object.assign(document.createElement("dd"), { textContent: b })]));
     }
     async function tick() {
