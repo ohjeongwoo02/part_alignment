@@ -88,7 +88,7 @@ view.addEventListener("pointerup", (e) => {
 // 서버의 각도는 로봇 X+가 0°다. 보일 때만 각도기 용지처럼 사진 오른쪽을 0°로 바꾼다
 const deg = (v) => (v === null || v === undefined ? "—" : `${((((v + data.show_deg + 180) % 360) + 360) % 360 - 180).toFixed(1)}°`);
 
-const checkText = ({ check: c }) => (!c ? "—" : c.deg === null ? `확인 못 함. ${c.why}` : `${deg(c.deg)}, 각도 차이 ${c.off >= 0 ? "+" : ""}${c.off.toFixed(1)}°, 위치 차이 ${c.dist.toFixed(1)} mm`);
+const checkText = ({ check: c }) => (!c ? "—" : c.deg === null ? `확인 못 함. ${c.why}` : `${deg(c.deg)}, 각도 차이 ${c.off >= 0 ? "+" : ""}${c.off.toFixed(1)}°, 위치 차이 ${c.dist.toFixed(1)} mm${c.where ? ` (${c.where}에서 촬영)` : ""}`);
 
 function refresh() {
   for (const el of document.querySelectorAll("button, input, select")) el.disabled = busy;
