@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>각도기 용지 붙이기</title>
+  <link rel="stylesheet" href="app.css">
+  <style>
+    main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(20rem, 26rem); gap: 1.25rem; padding: 1.25rem; align-items: start; }
+    @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+    #live { width: 100%; max-height: calc(100vh - 6.5rem); object-fit: contain; display: block; background: #16222b; border-radius: 8px; }
+    aside { display: grid; gap: 1rem; }
+    .say { padding: 1rem 1.25rem; border-radius: 8px; background: var(--warn-bg); color: var(--warn); font-size: 1.9rem; font-weight: 700; line-height: 1.35; min-height: 9rem; }
+    .say.ok { background: var(--ok-bg); color: var(--ok); }
+    .say.fail { background: var(--fail-bg); color: var(--fail); font-size: 1.3rem; }
+    .say span { display: block; }
+    .steps { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
+    .steps button[aria-pressed="true"] { transition: none; background: var(--accent); color: var(--accent-ink); }
+    ol { margin: 0; padding-left: 1.3rem; }
+    dl { display: grid; grid-template-columns: auto 1fr; gap: 0.2rem 1rem; margin: 0; }
+    dd { margin: 0; font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body>
+  <header class="bar"><div class="bar-title"><h1>각도기 용지 붙이기</h1><span class="mode real">실제 카메라</span></div><p id="age" class="bar-summary"></p></header>
+  <main>
+    <canvas id="live" width="779" height="635" role="img" aria-label="작업대를 위에서 본 카메라 화면"></canvas>
+    <aside>
+      <div class="steps">
+        <button type="button" class="btn" data-step="pick">① 집는 자리</button>
+        <button type="button" class="btn" data-step="place">② 놓는 자리</button>
+      </div>
+      <div id="say" class="say" role="status">연결하는 중입니다.</div>
+      <p id="other"></p>
+      <dl id="nums"></dl>
+      <ol id="how"></ol>
+      <p>붙이는 동안에는 로봇을 움직이지 마세요. 이 화면이 켜져 있으면 다른 앱에서 사진을 찍을 수 없습니다.</p>
+      <button type="button" class="btn" id="quit">끝내기 (카메라 놓기)</button>
+    </aside>
+  </main>
+  <script>
+    const $ = id => document.getElementById(id), g = $("live").getContext("2d");
+    const NAME = { pick: "집는 자리", place: "놓는 자리" };
+    const HOW = {
+      pick: ["작업대 위의 부품과 종이를 치웁니다.", "「각도기 ①」을 초록 원에 맞춥니다. 빨간 X+ 화살표가 화면 위쪽을 봅니다.", "「맞았습니다」가 나오면 테이프로 붙이고 ②를 누릅니다."],
+      place: ["「각도기 ②」는 −90 눈금 쪽(아래쪽 자 그림)을 원에서 3 mm 남기고 잘라 냅니다. 자르지 않으면 ① 용지의 눈금을 가립니다.", "초록 원에 맞춥니다. 빨간 X+ 화살표가 화면 위쪽을 봅니다.", "「맞았습니다」가 나오면 테이프로 붙입니다."],
+    };
+    const MOVE = 2, TURN = 1;  // paper_live.py의 MOVE_OK_MM, TURN_OK_DEG
+    let seq = -1, good = 0, step = "", last = Date.now(), done = false;
+
+    function advice(q) {
+      if (!q) return ["용지가 안 보입니다.", "각도기 원이 절반 넘게 보이게 놓고 손을 치우세요."];
+      if (!q.sure) return ["방향을 모르겠습니다.", "숫자를 가린 손이나 물건을 치우세요."];
+      const out = [], far = Math.hypot(q.right, q.up) > MOVE;
+      if (Math.abs(q.turn) > TURN) out.push(`${q.turn > 0 ? "↺ 반시계" : "↻ 시계"} 방향으로 ${Math.abs(q.turn).toFixed(1)}° 돌리세요`);
+      if (far && Math.abs(q.right) >= 1) out.push(`${q.right > 0 ? "→ 오른쪽" : "← 왼쪽"}으로 ${Math.abs(q.right).toFixed(0)} mm`);
+      if (far && Math.abs(q.up) >= 1) out.push(`${q.up > 0 ? "↑ 위쪽" : "↓ 아래쪽"}으로 ${Math.abs(q.up).toFixed(0)} mm`);
+      return out;
+    }
+    function line(x0, y0, x1, y1, color, width, head) {
+      g.strokeStyle = g.fillStyle = color; g.lineWidth = width;
+      g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+      if (!head) return;
+      const a = Math.atan2(y1 - y0, x1 - x0);
+      g.beginPath(); g.moveTo(x1 + head * Math.cos(a), y1 + head * Math.sin(a));
+      for (const d of [2.5, -2.5]) g.lineTo(x1 + head * Math.cos(a + d), y1 + head * Math.sin(a + d));
+      g.fill();
+    }
+    function ring(x, y, r, color, width, dash) {
+      g.setLineDash(dash || []); g.strokeStyle = color; g.lineWidth = width;
+      g.beginPath(); g.arc(x, y, r, 0, 7); g.stroke(); g.setLineDash([]);
+    }
+    function draw(s, img) {
+      const c = $("live"), r = s.r * s.scale;
+      [c.width, c.height] = s.size;
+      g.drawImage(img, 0, 0);
+      for (const name of ["pick", "place"]) {
+        const [x, y] = s.goal[name].px, q = s.sheets[name], now = name === s.step;
+        ring(x, y, r, now ? "#19c37d" : "#8fa3ad", now ? 3 : 1.5, [10, 7]);
+        line(x, y - r + 14, x, y - r - 2, now ? "#19c37d" : "#8fa3ad", 3, 9);
+        g.font = "700 17px 'Malgun Gothic', sans-serif"; g.textAlign = "center"; g.lineWidth = 4; g.strokeStyle = "#fff"; g.fillStyle = "#0b6b43";
+        g.strokeText(NAME[name], x, y + r - 34); g.fillText(NAME[name], x, y + r - 34);
+        if (!q) continue;
+        const color = q.ok ? "#19c37d" : now ? "#ff7a00" : "#d9480f", a = q.deg * Math.PI / 180;
+        ring(q.u, q.v, r, color, 3);
+        if (q.sure) line(q.u, q.v, q.u + r * 0.8 * Math.cos(a), q.v - r * 0.8 * Math.sin(a), color, 3, 9);
+        if (now && Math.hypot(q.right, q.up) > MOVE) line(q.u, q.v, x, y, "#e01e5a", 5, 12);
+      }
+    }
+    function show(s) {
+      const say = $("say"), bad = s.error || s.problem, q = s.sheets && s.sheets[s.step];
+      if (s.step && s.step !== step) {
+        step = s.step; good = 0;
+        $("how").replaceChildren(...HOW[step].map(t => Object.assign(document.createElement("li"), { textContent: t })));
+        document.querySelectorAll("[data-step]").forEach(b => b.setAttribute("aria-pressed", b.dataset.step === step));
+      }
+      good = !bad && q && q.ok ? good + 1 : 0;
+      const text = bad ? [bad] : good >= 3 ? ["✓ 맞았습니다", "움직이지 않게 테이프로 붙이세요."] : good ? ["거의 됐습니다", "손을 떼고 잠깐 기다리세요."] : advice(q);
+      say.className = "say" + (bad ? " fail" : good >= 3 ? " ok" : "");
+      say.replaceChildren(...text.map(t => Object.assign(document.createElement("span"), { textContent: t })));
+      if (!s.goal) return;
+      const p = s.sheets.pick, goal = s.goal[s.step];
+      $("other").textContent = s.warn || (s.step !== "place" ? "" : !p ? "① 집는 자리 용지는 지금 안 보입니다." : p.ok ? "① 집는 자리 용지는 그대로 맞습니다." : p.sure ? `① 집는 자리 용지가 ${Math.hypot(p.right, p.up).toFixed(1)} mm, ${Math.abs(p.turn).toFixed(1)}° 어긋나 있습니다.` : "① 집는 자리 용지의 숫자가 가려졌습니다.");
+      const rows = [["목표", `X ${goal.x.toFixed(1)}  Y ${goal.y.toFixed(1)} mm, 0°`]];
+      if (q) rows.push(["지금", `X ${q.x.toFixed(1)}  Y ${q.y.toFixed(1)} mm` + (q.sure ? `, ${q.base_deg.toFixed(1)}°` : "")]);
+      $("nums").replaceChildren(...rows.flatMap(([a, b]) => [Object.assign(document.createElement("dt"), { textContent: a }), Object.assign(document.createElement("dd"), { textContent: b })]));
+    }
+    async function tick() {
+      try {
+        const s = await (await fetch("/state")).json();
+        if (s.seq !== seq) {
+          seq = s.seq; last = Date.now();
+          if (s.jpg) { const img = new Image(); img.src = "data:image/jpeg;base64," + s.jpg; await img.decode(); draw(s, img); }
+          show(s);
+        }
+        const old = (Date.now() - last) / 1000;
+        $("age").textContent = old > 4 ? `화면이 ${old.toFixed(0)}초째 멈춰 있습니다` : "실시간";
+        if (old > 4) { good = 0; $("say").className = "say fail"; $("say").textContent = "새 사진이 오지 않습니다. 지금 화면을 믿지 마세요."; }
+      } catch { good = 0; if (!done) { $("say").className = "say fail"; $("say").textContent = "앱과 연결이 끊겼습니다. paper_live.py가 켜져 있는지 보세요."; $("age").textContent = "끊김"; } }
+      if (!done) setTimeout(tick, 150);
+    }
+    document.querySelectorAll("[data-step]").forEach(b => b.onclick = () => fetch("/step/" + b.dataset.step, { method: "POST" }));
+    $("quit").onclick = async () => { done = true; await fetch("/quit", { method: "POST" }); $("say").className = "say"; $("say").textContent = "끝냈습니다. 창을 닫아도 됩니다."; $("age").textContent = "끝남"; };
+    tick();
+  </script>
+</body>
+</html>
