@@ -6,8 +6,6 @@
                                         부품을 여러 개 놓아도 된다. 집기 쉬운 것부터 스스로 골라 하나씩 집는다
       python pick_align.py auto motor real
                                         여러 부품 가운데 모터만 집는다
-      python pick_align.py unknown      미등록 부품을 깊이 형상으로 잡고 같은 방향으로 옮기는 연습
-      python pick_align.py unknown real preset=N   N은 현물에 맞춰 설정한 그리퍼 파지 번호
       부품: hub(허브)  motor(스텝모터)  stator(스테이터)  eraser(지우개, 시험용)
       deg=30                            연습에서 부품을 놓는 각도
       check                             놓고 홈으로 온 뒤 다시 찍어 몇 도 틀어졌는지 재고 captures/angle_log.csv에 한 줄 더한다
@@ -39,15 +37,10 @@ import sim
 from part_angle import PARTS, CannotMeasure, Eye, heights, measure, turn_deg
 
 HERE = Path(__file__).resolve().parent
-CODE = Path(os.environ.get("VISION_LAB_CODE", HERE.parents[1] / "code"))
-if "VISION_LAB_CODE" not in os.environ and not (CODE / "D6" / "robot_io.py").is_file():
-    team = HERE.parents[1] / "team-robot-lab" / "code"
-    if (team / "D6" / "robot_io.py").is_file():
-        CODE = team
-    elif "real" in sys.argv[1:]:
-        raise SystemExit("실제 장비에서 사용할 D3~D8 보정 폴더를 VISION_LAB_CODE로 지정하세요.")
-    else:
-        CODE = HERE.parents[1] / "vision-ai-robot-lab" / "code"
+# 로봇, 카메라, 그리퍼 파일(D5~D8)이 있는 수업 저장소의 code 폴더. 이 폴더가 수업 저장소의 project 안에 있거나, 수업 저장소(team-robot-lab)와 나란히 있으면 찾는다
+CODE = next((p for p in (HERE.parents[1] / "code", HERE.parents[1] / "team-robot-lab" / "code", HERE.parents[1] / "vision-ai-robot-lab" / "code") if (p / "D6" / "robot_io.py").exists()), None)
+if CODE is None:
+    raise SystemExit(f"수업 저장소를 찾지 못했습니다. {HERE.parents[1] / 'team-robot-lab'} 자리에 team-robot-lab 폴더를 두세요.")
 for day in ("D3", "D5", "D6", "D8"):
     sys.path.insert(0, str(CODE / day))
 robot_io = importlib.import_module("robot_io")      # 이동과 안전 검사는 D6 파일을 그대로 쓴다
@@ -105,23 +98,6 @@ def open_camera():
 
 # ===== 2. 각도 계산 =====
 
-def capture_clearance(eye, depth, thing):
-    """집을 곳 주위 2 mm 격자에 관측 수와 대상 밖 최고 Z를 기록한다."""
-    x, y, z = eye.to_base(depth)
-    cx, cy = thing["x"], thing["y"]
-    near = (np.abs(x - cx) < 120) & (np.abs(y - cy) < 120)
-    col = np.floor((x[near] - cx) / 2 + 60).astype(int)
-    row = np.floor((y[near] - cy) / 2 + 60).astype(int)
-    seen = np.zeros((120, 120), int)
-    other = np.full(seen.shape, -np.inf)
-    target = np.zeros(depth.shape, bool)
-    target[thing["at"]] = True
-    outside = ~target[near]
-    np.add.at(seen, (row, col), 1)
-    np.maximum.at(other, (row[outside], col[outside]), z[near][outside])
-    return cx, cy, seen, other
-
-
 def look(eye: Eye, name: str, depth: np.ndarray, offset: tuple[float, float], refs: dict | None = None, need_place: bool = True) -> dict:
     """공급 자리의 부품 하나를 잰다. 놓을 자리는 비어 있어야 한다."""
     things = eye.find(depth)
@@ -131,19 +107,6 @@ def look(eye: Eye, name: str, depth: np.ndarray, offset: tuple[float, float], re
         raise Stop("벨트에 놓을 자리가 비어 있지 않습니다. 치우고 다시 하세요.")
     if len(things) != 1:
         raise Stop(f"물건이 {len(things)}개 보입니다. 공급 자리에 부품 하나만 두세요.")
-    things[0]["clearance"] = capture_clearance(eye, depth, things[0])
-    if name == "unknown":
-        thing = things[0]
-        if thing["edge"]:
-            raise Stop("부품 전체가 보이지 않습니다.")
-        h = thing["h"]
-        if not np.all(np.isfinite(h)) or not np.any(h > 5):
-            raise Stop("파지 높이를 계산할 유효한 깊이가 부족합니다.")
-        body, top = heights(h)
-        if not np.isfinite([body, top]).all() or body < 9:
-            raise Stop("바닥 여유와 접촉 깊이를 확보할 수 없습니다.")
-        return dict(thing=thing, name=name, x=thing["x"], y=thing["y"],
-                    body=body, top=top, deg=0.0)
     return look_auto(eye, things[0], refs) if refs else {**measure(name, things[0]), "thing": things[0]}
 
 
@@ -167,7 +130,6 @@ def look_many(eye: Eye, depth: np.ndarray, offset: tuple[float, float], refs: di
     parts, why = [], []
     for t in look_at:
         try:
-            t["clearance"] = capture_clearance(eye, depth, t)
             part = {**look_auto(eye, t, refs), "others": points(things, t)}
         except (Stop, CannotMeasure) as e:
             why.append(f"X {t['x']:.0f} Y {t['y']:.0f}: {e}")
@@ -233,10 +195,7 @@ def look_auto(eye: Eye, thing: dict, refs: dict) -> dict:
 def jaw_choices(part: dict, tip_up: float) -> list[float]:
     """부품 방향에서 첫 턱까지의 각도 가운데 부품이 틀어지지 않는 것들. 세 턱은 120°마다 있다."""
     name = part["name"]
-    if name == "unknown":
-        # 세 턱은 120도 대칭이다. plan_at의 세부 탐색과 합치면 1도 간격이다.
-        good = list(range(0, 120, 5))
-    elif part.get("auto"):
+    if part.get("auto"):
         edge = anypart.outline(part["thing"]["px"], part["thing"]["py"], part["thing"]["h"], tip_up)
         good = anypart.steady_jaws(edge, part["deg"], JAW_W) if len(edge) else []
         if not good:
@@ -261,7 +220,7 @@ def jaw_choices(part: dict, tip_up: float) -> list[float]:
     return [g + 120 * k for g in good for k in range(3)]
 
 
-def touch(part: dict, tip_up: float, jaw0: float) -> tuple[tuple[float, float], float, float, float]:
+def touch(part: dict, tip_up: float, jaw0: float) -> tuple[tuple[float, float], float, float]:
     """세 턱이 동시에 닿는 그리퍼 가운데와, 그때 가운데에서 턱까지 거리, 세 거리의 차이(최대 - 최소).
 
     세 턱은 같은 속도로 오므라든다. 먼저 닿는 턱이 있으면 부품이 밀리거나 돈다. 그래서 거리가 셋 다 같아지는 자리를 찾는다.
@@ -292,30 +251,7 @@ def touch(part: dict, tip_up: float, jaw0: float) -> tuple[tuple[float, float], 
         along, across = (x - g[0]) * u[0] + (y - g[1]) * u[1], (y - g[1]) * u[0] - (x - g[0]) * u[1]
         if ((along > OPEN_MM / 2 - 3) & (np.abs(across) < JAW_W / 2 + 2)).any():
             raise Stop("벌린 턱이 내려가다 부품에 닿습니다.")
-    widths = []
-    cx, cy, seen, other = t["clearance"]
-    for u, first in zip(dirs, reach):
-        along = (x - g[0]) * u[0] + (y - g[1]) * u[1]
-        across = (y - g[1]) * u[0] - (x - g[0]) * u[1]
-        patch = across[(np.abs(along - first) <= 2) & (np.abs(across) <= JAW_W / 2)
-                       & (t["h"][on] >= tip_up + 4)]
-        width = float(np.ptp(patch)) if len(patch) else 0.0
-        if width < 4:
-            raise Stop("턱에 닿는 면의 폭이 4 mm 미만입니다.")
-        widths.append(width)
-        # 칸 중심에 반대각선만큼 여유를 둬 턱의 경계에 걸친 칸도 검사한다.
-        margin = math.sqrt(2)
-        row, col = np.ogrid[:seen.shape[0], :seen.shape[1]]
-        dx = cx + (col - 59.5) * 2 - g[0]
-        dy = cy + (row - 59.5) * 2 - g[1]
-        end = OPEN_MM / 2 + JAW_T
-        if max(abs(g[0] - cx), abs(g[1] - cy)) + math.hypot(end, JAW_W / 2) >= 120:
-            raise Stop("손가락 경로가 관측 지도 밖입니다.")
-        d = dx * u[0] + dy * u[1]
-        swept = (d >= first - 2 - margin) & (d <= end + margin) & (np.abs(dy * u[0] - dx * u[1]) <= JAW_W / 2 + margin)
-        if np.any(seen[swept] < 3) or np.any(other[swept] >= part["tip_base_z"]):
-            raise Stop("손가락 경로에 미측정 영역 또는 다른 물체가 있습니다.")
-    return (float(g[0]), float(g[1])), mean, max(reach) - min(reach), min(widths)
+    return (float(g[0]), float(g[1])), mean, max(reach) - min(reach)
 
 
 def blocked(others: np.ndarray, grip: tuple[float, float], jaw0: float, radius: float, tip_up: float) -> bool:
@@ -357,7 +293,8 @@ def plan(eye: Eye, limits, part: dict, offset: tuple[float, float], keep_rz: flo
         except Stop as e:
             why = why or e
             continue
-        job["score"] = job["contact_score"] + 0.1 * abs(tip_up - usual)
+        rz, home_rz = job["rz"], limits.home_pose.rotation_deg[2]
+        job["score"] = job["gap"] + 0.02 * (abs(rz[0] - home_rz) + abs(rz[1] - home_rz)) + 0.1 * abs(tip_up - usual)
         if best is None or job["score"] < best["score"]:
             best = job
     if best is None:
@@ -367,44 +304,31 @@ def plan(eye: Eye, limits, part: dict, offset: tuple[float, float], keep_rz: flo
 
 def plan_at(eye: Eye, limits, part: dict, offset: tuple[float, float], tip_up: float, keep_rz: float | None) -> dict:
     """손끝 높이 하나에서 집는 자세, 놓는 자세와 경유점. 하나라도 위험하면 Stop. 로봇은 움직이지 않는다."""
-    turn = 0.0 if part["name"] == "unknown" else turn_deg(part["deg"], TARGET_DEG[part["name"]], PARTS[part["name"]][1])  # 짧은 쪽으로 돈다. +는 반시계
+    turn = turn_deg(part["deg"], TARGET_DEG[part["name"]], PARTS[part["name"]][1])  # 짧은 쪽으로 돈다. +는 반시계
     if part["body"] - tip_up < 5:
         raise Stop(f"몸통 높이 {part['body']:.0f} mm, 맨 위 {part['top']:.0f} mm라 5 mm 이상 깊게 잡을 수 없습니다.")
     rx, ry, _ = limits.tool_rotation_deg
     home_rz = limits.home_pose.rotation_deg[2]
 
-    angles = jaw_choices(part, tip_up)
-    wrists = {round(home_rz + turn_deg(home_rz, part["deg"] + j + fine - JAW0_DEG + turn / 2) - turn / 2, 6)
-              for j in angles for fine in (-2, -1, 0, 1, 2)}
-    best = None
-    reason = "손목 회전 범위 안에 후보가 없습니다."
-    contacts = {}
-    floor_z = eye.table_z(part["x"], part["y"])
-    part_at_height = dict(part, tip_base_z=floor_z + tip_up)
-    for wrist in sorted(wrists if keep_rz is None else [keep_rz]):
-        end = wrist + turn
-        if not all(WRIST_DEG[0] <= angle <= WRIST_DEG[1] for angle in (wrist, end)):
-            continue
-        angle = round((wrist + JAW0_DEG) % 120, 6)
-        if angle not in contacts:
+    # 집을 때와 놓을 때 손목이 홈에서 가장 덜 도는 각도
+    picks = [home_rz + turn_deg(home_rz, part["deg"] + j - JAW0_DEG + turn / 2) - turn / 2 for j in jaw_choices(part, tip_up)]
+    if len(part.get("others", ())):  # 옆 물건에 턱이 닿는 각도는 뺀다
+        def free(rz: float) -> bool:
             try:
-                contacts[angle] = touch(part_at_height, tip_up, angle)
-            except Stop as exc:
-                reason = str(exc)
-                contacts[angle] = None
-        contact = contacts[angle]
-        if contact is None:
-            continue
-        center, radius, gap, width = contact
-        if len(part.get("others", ())) and blocked(part["others"], center, angle, radius, tip_up):
-            reason = "옆 부품에 손가락이 닿습니다."
-            continue
-        score = gap + 0.02 * (abs(wrist - home_rz) + abs(end - home_rz)) + 0.05 * (JAW_W - width)
-        if best is None or score < best[0]:
-            best = score, wrist, end, center, radius, gap, width
-    if best is None:
-        raise Stop(reason)
-    score, rz_pick, rz_place, (gx, gy), radius, gap, width = best
+                grip, radius, _ = touch(part, tip_up, rz + JAW0_DEG)
+            except Stop:
+                return False
+            return not blocked(part["others"], grip, rz + JAW0_DEG, radius, tip_up)
+
+        picks = [rz for rz in (picks if keep_rz is None else [keep_rz]) if free(rz)]
+        if not picks:
+            raise Stop("옆 물건이 가까워 손가락이 들어갈 자리가 없습니다. 부품 사이를 띄우세요.")
+    rz_pick = keep_rz if keep_rz is not None else min(picks, key=lambda rz: max(abs(rz - home_rz), abs(rz + turn - home_rz)))
+    rz_place = rz_pick + turn
+    if not all(WRIST_DEG[0] <= rz <= WRIST_DEG[1] for rz in (rz_pick, rz_place)):
+        raise Stop("손목이 도는 범위를 벗어납니다. 부품을 조금 돌려 놓고 다시 하세요.")
+
+    (gx, gy), radius, gap = touch(part, tip_up, rz_pick + JAW0_DEG)
     # 비켜 잡은 만큼 놓을 때도 비켜야 부품 가운데가 놓을 자리에 온다. 부품과 함께 turn만큼 돈다
     dx, dy, a = gx - part["x"], gy - part["y"], math.radians(turn)
     place = PLACE_XY[0] + dx * math.cos(a) - dy * math.sin(a), PLACE_XY[1] + dx * math.sin(a) + dy * math.cos(a)
@@ -423,14 +347,13 @@ def plan_at(eye: Eye, limits, part: dict, offset: tuple[float, float], tip_up: f
     if abs(turn) > 90:  # 한 번에 180° 가까이 돌면 로봇이 반대로 돌 수 있다. 가운데에서 한 번 나눈다
         middle = at(((pick[0] + place[0]) / 2, (pick[1] + place[1]) / 2), SAFE_Z, (rz_pick + rz_place) / 2)
         steps.insert(4, ("돌리면서 옮기기 (절반)", middle, TRAVEL_MM_S))
-    steps = [(label, pose, min(speed, limits.speed_max_mm_s)) for label, pose, speed in steps]
     for name, pose, speed in steps:
         if pose is not None:
             try:
                 robot_io.check_pose(limits, pose, speed)
             except robot_io.SafetyError as e:
                 raise Stop(f"{name}: {e}") from None
-    return {"steps": steps, "contact_score": score, "width": width, "turn": turn, "rz": (rz_pick, rz_place), "grip": (gx, gy), "radius": radius, "gap": gap, "tip_up": tip_up,
+    return {"steps": steps, "turn": turn, "rz": (rz_pick, rz_place), "grip": (gx, gy), "radius": radius, "gap": gap, "tip_up": tip_up,
             "above": SAFE_Z - z_pick + tip_up - part["top"]}
 
 
@@ -563,7 +486,6 @@ def check_placed(eye: Eye, name: str, depth: np.ndarray, offset: tuple[float, fl
         near = [t for t in things if math.dist((t["x"], t["y"]), spot) < 50]
         if len(near) != 1:
             return {"why": "놓을 자리에서 부품을 찾지 못함"}
-        near[0]["clearance"] = capture_clearance(eye, depth, near[0])
         part = look_auto(eye, near[0], refs) if refs else measure(name, near[0])
         if part["name"] != name:
             return {"why": f"놓은 뒤에는 {part['name']}(으)로 보임"}
@@ -657,7 +579,7 @@ def save_photo(color: np.ndarray, eye: Eye, part: dict, job: dict) -> Path:
     def px(x, y):
         return eye.to_pixel(x, y, z)
 
-    for deg, bgr, wide in (() if part["name"] == "unknown" else ((TARGET_DEG[part["name"]], (255, 255, 255), 8), (part["deg"], (40, 40, 230), 4))):
+    for deg, bgr, wide in ((TARGET_DEG[part["name"]], (255, 255, 255), 8), (part["deg"], (40, 40, 230), 4)):
         a = math.radians(deg)
         cv2.arrowedLine(out, px(part["x"], part["y"]), px(part["x"] + 40 * math.cos(a), part["y"] + 40 * math.sin(a)), bgr, wide, cv2.LINE_AA)
     for k in range(3):
@@ -675,54 +597,18 @@ def side(turn: float) -> str:
     return f"{'반시계' if turn > 0 else '시계'}로 {abs(turn):.1f}°"
 
 
-def demo_unknown() -> None:
-    """모서리가 잘린 미등록 부품의 합성 깊이점을 사용한 오프라인 파지 계획."""
-    from types import SimpleNamespace
-
-    x, y = np.mgrid[-90:90:0.5, -90:90:0.5]
-    target = (np.abs(x) < 27) & (np.abs(y) < 23) & (x + y < 42)
-    floor = -90.0
-    z = np.where(target, floor + 25, floor)
-    x, y = x + 285, y - 170
-    thing = dict(x=285., y=-170., px=x[target], py=y[target], h=z[target] - floor,
-                 at=np.nonzero(target), edge=False)
-    eye = SimpleNamespace(find=lambda depth: [thing], table_z=lambda x, y: floor,
-                          to_base=lambda depth: (x, y, z))
-    limits = robot_io.load_limits(CODE / "D6" / "robot.json")
-    part = look(eye, "unknown", z, (0, 0))
-    job = plan(eye, limits, part, (0, 0))
-    print(f"합성 깊이점으로 계산한 미등록 부품의 파지 중심 {job['grip']}, "
-          f"바닥 기준 높이 {job['tip_up']:.1f} mm, 첫 턱 방향 {(job['rz'][0] + JAW0_DEG) % 360:.1f}°, "
-          f"예상 접촉 거리 차이 {job['gap']:.2f} mm, 이송 회전 {job['turn']:.1f}°")
-
-
 def main() -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     args = sys.argv[1:]
-    if args == ["unknown", "demo"]:
-        demo_unknown()
-        return
     real, names = "real" in args, [a for a in args if a in PARTS]
     auto = "auto" in args
-    unknown = "unknown" in args
-    if unknown:
-        options = [a for a in args if a.startswith("preset=")]
-        if any(a not in ("unknown", "real", "over") and not a.startswith(("deg=", "preset=")) for a in args):
-            raise SystemExit("사용법: python pick_align.py unknown [real preset=N] [over]")
-        if len(options) > 1 or (real and not options):
-            raise SystemExit("실물에 맞는 그리퍼 파지 번호 하나를 preset=N으로 지정하세요.")
-        if options:
-            number = options[0].split("=", 1)[1]
-            if not number.isdecimal() or int(number) not in gripper_io.GRIP_SIGNALS:
-                raise SystemExit("preset에는 유효한 그리퍼 파지 번호를 입력하세요.")
-        GRIP_PRESET["unknown"] = int(number) if options else 1  # 연습 모드에는 출력 없음
-    elif (len(names) != 1 and not (auto and not names)) or any(a not in (*PARTS, "auto", "real", "check", "twice", "over", "center") and not a.startswith("deg=") for a in args):
+    if (len(names) != 1 and not (auto and not names)) or any(a not in (*PARTS, "auto", "real", "check", "twice", "over", "center") and not a.startswith("deg=") for a in args):
         raise SystemExit(__doc__)
     refs = anypart.load_refs() if auto else None
     if auto and not refs:
         raise SystemExit("refs 폴더에 부품이 없습니다. new_part.py로 먼저 등록하세요.")
-    name = "unknown" if unknown else names[0] if names else "hub"  # auto면 사진을 보고 바뀐다
+    name = names[0] if names else "hub"  # auto면 사진을 보고 바뀐다
     limits = robot_io.load_limits(CODE / "D6" / "robot.json")
     if limits.home_pose is None:
         raise SystemExit("robot.json에 홈 포즈가 없습니다. code/D6에서 python 1_save_home.py real을 먼저 실행하세요.")
@@ -751,7 +637,7 @@ def main() -> None:
             print("연습입니다. 아무것도 움직이지 않습니다.")
             deg = next((float(a[4:]) for a in args if a.startswith("deg=")), 25.0)
             world = sim.World(eye.floor, eye, offset, 1)
-            world.items = [{"kind": "unregistered_sample" if unknown else SIM_KIND[name], "x": 285.0, "y": -170.0, "deg": deg, "slip": [0.0]}]
+            world.items = [{"kind": SIM_KIND[name], "x": 285.0, "y": -170.0, "deg": deg, "slip": [0.0]}]
             if auto and not names:  # 이름을 안 적으면 세 부품을 함께 놓는다
                 world.items = [{"kind": SIM_KIND[n], "x": x, "y": y, "deg": deg + turn, "slip": [0.0]} for n, x, y, turn in (("motor", 330.0, -190.0, 100.0), ("stator", 240.0, -130.0, 0.0), ("hub", 240.0, -225.0, 50.0))]
         robot = robot_io.connect(real, limits)
@@ -791,11 +677,8 @@ def main() -> None:
             if real and not over:
                 keep_shot(shot, name, "before")
             photo = save_photo(shot[0], eye, part, job)
-            if unknown:
-                print(f"미등록 부품: 깊이 형상으로 파지 계산. 회전 명령 0°, 놓는 위치 {PLACE_XY}")
-            else:
-                print(f"\n{PARTS[name][0]}: X {part['x']:.0f} Y {part['y']:.0f}, 지금 {part['deg']:.1f}° → {side(job['turn'])} 돌려 {TARGET_DEG[name]}°로 놓기" if not over else f"\n{PARTS[name][0]} 가운데: X {part['x']:.0f} Y {part['y']:.0f}. 집지 않고 그 위에 섭니다")
-            print(f"  몸통 높이 {part['body']:.0f} mm, 턱이 닿는 지름 {job['radius'] * 2:.0f} mm, 닿는 거리 차이 {job['gap']:.1f} mm, 최소 접촉 폭 {job['width']:.1f} mm, 손끝 높이 {job['tip_up']:.0f} mm, 손목 {job['rz'][0]:.0f}° → {job['rz'][1]:.0f}°\n  사진: {photo}")
+            print(f"\n{PARTS[name][0]}: X {part['x']:.0f} Y {part['y']:.0f}, 지금 {part['deg']:.1f}° → {side(job['turn'])} 돌려 {TARGET_DEG[name]}°로 놓기" if not over else f"\n{PARTS[name][0]} 가운데: X {part['x']:.0f} Y {part['y']:.0f}. 집지 않고 그 위에 섭니다")
+            print(f"  몸통 높이 {part['body']:.0f} mm, 턱이 닿는 지름 {job['radius'] * 2:.0f} mm, 닿는 거리 차이 {job['gap']:.1f} mm, 손끝 높이 {job['tip_up']:.0f} mm, 손목 {job['rz'][0]:.0f}° → {job['rz'][1]:.0f}°\n  사진: {photo}")
 
             def measured() -> bool:
                 print(f"\n  멈췄습니다. 손가락 끝이 부품 맨 위에서 약 {job['above'] / 10:.0f} cm 위여야 하고, 턱 방향이 사진의 노란 네모와 같아야 합니다.")
@@ -817,7 +700,7 @@ def main() -> None:
                     break
                 continue
             asking = measured if real and first else None
-            again = not unknown and not center and not is_round(part)
+            again = not center and not is_round(part)
             if again and "twice" not in args:
                 print("  둥글지 않은 부품이라 한 번 물었다 놓고 다시 찍은 뒤 집습니다")
             if again or ("twice" in args and not center):
@@ -907,11 +790,6 @@ def main() -> None:
                 if quit_now:
                     break
             if not real:
-                if unknown:
-                    if not world.items or math.dist((world.items[0]["x"], world.items[0]["y"]), PLACE_XY) > 10:
-                        raise Stop("연습에서 부품이 놓는 위치에 도달하지 못했습니다.")
-                    print("연습 완료: 미등록 부품을 방향 유지로 이송했습니다.")
-                    break
                 o = min(world.items, key=lambda q: math.dist((q["x"], q["y"]), PLACE_XY))
                 print(f"\n연습 결과: 목표와 {abs(turn_deg(o['deg'], TARGET_DEG[name], PARTS[name][1])):.2f}° 차이로 놓였습니다.")
                 break

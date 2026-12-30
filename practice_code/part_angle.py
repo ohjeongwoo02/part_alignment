@@ -24,6 +24,7 @@ PARTS = {  # 이름, 몇 도마다 같은 모양인가
     "eraser": ("칠판지우개", 180.0),
 }
 RISE_MM = 8.0        # 빈 작업대보다 이만큼 솟으면 물건으로 본다
+GRIPPER_MM = 150         # 작업대에서 이보다 높으면 부품이 아니라 손목에 달린 그리퍼다. 실제 사진에서 310~320 mm로 찍힌다
 AREA_MIN_PX = 1500   # 이보다 작은 덩어리는 잡음으로 본다
 CHIP_PX = 12         # 큰 물건에서 이 안에 붙은 작은 조각은 옆면의 잡음으로 본다
 EDGE_PX = 3          # 깊이가 안 나오는 곳(사진 끝, 그리퍼 자리)에서 이보다 가까우면 잘린 것으로 본다
@@ -85,6 +86,8 @@ class Eye(vision.Camera):
             on = (labels == i) & np.isfinite(z)
             px, py, pz = x[on], y[on], z[on]
             cx, cy = float((px.min() + px.max()) / 2), float((py.min() + py.max()) / 2)
+            if np.median(pz) - self.table_z(cx, cy) > GRIPPER_MM:
+                continue  # 사진 아래쪽에 찍히는 우리 그리퍼다
             near = np.isfinite(z) & (np.abs(x - cx) < 60) & (np.abs(y - cy) < 60)  # 바닥까지 포함한 둘레의 모든 점. 가려서 안 보인 곳을 아는 데 쓴다
             things.append({"x": cx, "y": cy, "px": px, "py": py, "ax": x[near], "ay": y[near], "at": np.nonzero(on), "h": pz - self.table_z(cx, cy),
                            "edge": bool((self.blind & (labels == i)).any())})
