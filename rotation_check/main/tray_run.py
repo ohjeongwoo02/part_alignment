@@ -7,6 +7,7 @@
 - 놓을 각도는 특이점을 등록한 사진에서 그 특이점이 향하던 각도(reg["dir"])다
 - 이동·검사는 robot/robot_io.py, 그리퍼는 gripper/gripper_io.py, 턱 자리 검사는 gripper/grasp_check.py를 그대로 쓴다. 높이와 속도는 pick_engine과 같다
 - 화면의 좌표와 각도는 모두 사진 기준이다. 로봇에 보낼 때만 robot/grip_fix.json(사진과 로봇 좌표의 어긋남, 그리퍼 치우침)으로 바꾼다. 이때 offset.json은 쓰지 않는다
+- 턱 방향, 그리퍼 가운데, 손끝 높이는 grip_touch.py가 부품 모양에서 정한다. 세 턱이 동시에 닿는 자리라 부품 가운데와 다를 수 있다
 - 턱 자리에 옆 부품이 있으면 그 부품은 미루고, 옆 부품을 옮긴 뒤 다시 본다
 - 카메라가 부품 바로 위로 가려면 손가락 끝이 약 135 mm 비켜 서야 한다. 팔이 닿는 자리 가운데 가장 바로 위에 가까운 곳을 쓴다
 - 연습 모드는 가상 부품 사진과 연습 로봇·연습 그리퍼를 쓴다
@@ -28,6 +29,7 @@ import cv2
 import numpy as np
 
 import angle_check
+import grip_touch
 import pick_engine
 import tray_angle
 
@@ -43,11 +45,11 @@ GRIPPER_DOS = (1, 0, 2, 3)  # 그리퍼 입력 1~4에 물린 DO. 0과 1이 서�
 CLOSE_WAIT_S = 6.0  # 닫기 신호 뒤 들기까지. 파지 5~7번은 속도가 느려 2초로는 덜 물린 채 든다
 SETTLE_MM = 1.0  # 놓을 때 집은 높이보다 이만큼 위에서 놓는다(작업대에 누르지 않게)
 # 놓는 위치 2×3칸. x, y는 첫 칸, step은 칸 간격, dz는 부품을 찍은 작업대보다 얼마나 높은지,
-# jaw는 특이점에서 첫 턱까지의 각도(나머지 턱은 120°씩), preset은 JRT 파지 번호(고정자 5, 올덤 6, 스텝모터 7), depth는 몸통 윗면에서 손가락 끝까지의 깊이, count는 놓을 칸 수(1이면 한 개만 옮기는 시험)다.
+# preset은 JRT 파지 번호(고정자 5, 올덤 6, 스텝모터 7), tip은 집을 때 작업대에서 손가락 끝까지의 높이, count는 놓을 칸 수(1이면 한 개만 옮기는 시험)다.
 # 기본 자리는 촬영 대기 자세의 사진에 보여서, 놓은 뒤 다시 찍으면 놓인 각도를 잴 수 있다. 실제 작업대에서 비어 있는지는 확인하지 않았다
-PLACE = {"count": 1, "x": 300.0, "y": -20.0, "step": 100.0, "dz": 0.0, "jaw": 60.0, "preset": 6, "depth": 6.0}
-PLACE_RANGE = {"count": (1, 6), "x": (100, 450), "y": (-350, 400), "step": (100, 150), "dz": (-10, 60), "jaw": (0, 120), "preset": (1, 10), "depth": (5, 30)}
-PLACE_LABEL = {"count": "칸 수", "x": "1번 칸 X", "y": "1번 칸 Y", "step": "칸 간격", "dz": "높이 차이", "jaw": "턱 각도", "preset": "파지 번호", "depth": "집는 깊이"}
+PLACE = {"count": 1, "x": 300.0, "y": -20.0, "step": 100.0, "dz": 0.0, "preset": 6, "tip": 15.0}
+PLACE_RANGE = {"count": (1, 6), "x": (100, 450), "y": (-350, 400), "step": (100, 150), "dz": (-10, 60), "preset": (1, 10), "tip": (TIP_MIN_MM, 60)}
+PLACE_LABEL = {"count": "칸 수", "x": "1번 칸 X", "y": "1번 칸 Y", "step": "칸 간격", "dz": "높이 차이", "preset": "파지 번호", "tip": "손끝 높이(작업대에서)"}
 STEP_NAMES = ("부품 위로 이동", "집는 높이로 내려가기", "들어 올리기", "놓을 자리 위로 이동하며 회전", "놓는 높이로 내려가기", "위로 올라가기")  # 경유점 1~6
 SAME_PART_MM = 25.0  # 다시 찍은 사진에서 이 거리 안의 것을 같은 부품으로 본다
 FAKE_TABLE_Z = -119.0  # 연습 사진의 작업대 높이(12/28 실제 사진에서 잰 값)
@@ -83,7 +85,7 @@ class Tray:
     # ---------- 화면에 주는 값 ----------
 
     def state(self, _body: dict | None = None) -> dict:
-        reg = self.reg and {n: float(self.reg[n]) for n in tray_angle.FEATURE} | {"tilt": self.reg.get("tilt"), "photo": self.reg["photo"], "photo_old": self.reg.get("photo_old", False)}
+        reg = self.reg and {n: float(self.reg[n]) for n in tray_angle.FEATURE} | {"tilt": self.reg.get("tilt"), "edge": self.reg.get("edge"), "photo": self.reg["photo"], "photo_old": self.reg.get("photo_old", False)}
         return {
             "ok": True, "real": self.app.real, "show_deg": tray_angle.SHOW_DEG, "name": self.name, "names": sorted(f.stem for f in (self.main_dir / "parts").glob("*.json")), "reg": reg,
             "photo": self.scene is not None, "area": [[x, y] for x, y in zip(WORK_AREA[0] + WORK_AREA[0][::-1], np.repeat(WORK_AREA[1], 2).tolist())], "pick_area": self._pick_area(), "flat": self.scene["flat"] if self.scene else None, "results": self.results, "steps": self.steps, "after": self.after, "running": self.running, "busy": self.app.lock.locked(), "place": self._place(), "place_labels": PLACE_LABEL, "place_ranges": PLACE_RANGE, "used": self._used(), "fakes": list(tray_angle.FAKE_FACE),
@@ -211,8 +213,8 @@ class Tray:
         if any(isinstance(a, bool) or not isinstance(a, (int, float)) or not math.isfinite(a) for a in (u, v)):
             raise SystemExit("누른 자리를 읽지 못했습니다.")
         try:
-            part, cell = tray_angle.pick(self.scene, u, v)
-            reg = (tray_angle.register_slope if body.get("slope") is True else tray_angle.register)(part, *cell)
+            part, cell = tray_angle.pick(self.scene, u, v, 20 if body.get("edge") is True else 8)  # 선은 부품 바로 바깥을 눌러도 된다
+            reg = (tray_angle.register_edge if body.get("edge") is True else tray_angle.register_slope if body.get("slope") is True else tray_angle.register)(part, *cell)
         except ValueError as e:
             raise SystemExit(str(e)) from None
         if self.poses:
@@ -409,48 +411,67 @@ class Tray:
         return fix @ t @ np.linalg.inv(home) @ np.linalg.inv(fix) @ home
 
     def _grip_h(self, w: dict, part: dict) -> float:
-        """작업대에서 손가락 끝까지의 높이. 몸통 윗면에서 집는 깊이만큼 내려가고, 그보다 낮아지면 작업대 위 TIP_MIN_MM에서 멈춘다. 기울어진 면으로 등록한 부품은 평평한 윗면이 없어 가장 높은 곳의 절반까지 내려간다."""
-        if "tilt" in self.reg:
-            grip_h = max(TIP_MIN_MM, part["top"] / 2)
-            if part["top"] - grip_h < HOLD_MIN_MM:
-                raise ValueError(f"부품 높이가 {part['top']:.0f} mm뿐이라 집을 곳이 모자랍니다")
-            w["checks"].checked_depth(part["top"] - grip_h, part["top"], w["gio"].JAW_LENGTH_MM, self.app.real)
-            return grip_h
-        depth = min(w["place"]["depth"], part["body"] - TIP_MIN_MM)
-        w["checks"].checked_depth(part["top"] - part["body"] + depth, part["top"], w["gio"].JAW_LENGTH_MM, self.app.real)  # 솟은 곳까지 넣어 턱 길이를 본다
-        if depth < HOLD_MIN_MM:
-            raise ValueError(f"몸통 높이 {part['body']:.0f} mm, 집는 깊이 {depth:.0f} mm로는 집을 곳이 모자랍니다")
-        return part["body"] - depth
+        """작업대에서 손가락 끝까지의 높이. 화면에서 정한 값 그대로다. 이 부품에 맞지 않는 값이면 ValueError."""
+        grip_h, high = w["place"]["tip"], part["top" if "tilt" in self.reg else "body"]  # 기울어진 면으로 등록한 부품은 평평한 윗면이 없다
+        if high - grip_h < HOLD_MIN_MM:
+            raise ValueError(f"부품 높이가 {high:.0f} mm인데 손끝 높이가 {grip_h:.0f} mm라 물 곳이 모자랍니다. 손끝 높이를 {high - HOLD_MIN_MM:.0f} mm 이하로 낮추세요")
+        w["checks"].checked_depth(part["top"] - grip_h, part["top"], w["gio"].JAW_LENGTH_MM, self.app.real)  # 솟은 곳까지 넣어 턱 길이를 본다
+        return grip_h
 
     def _pick_path(self, w: dict, i: int, gone: set[int], slot: int) -> dict:
         """부품 i를 집어 slot 칸에 돌려 놓는 경로 6개. 할 수 없으면 ValueError."""
-        mp, limits, place, r, part, scene = w["mp"], w["limits"], w["place"], self.results[i], self.scene["parts"][i], self.scene
+        limits, r, part, scene = w["limits"], self.results[i], self.scene["parts"][i], self.scene
         grip_h = self._grip_h(w, part)
-        # 손목 각도: 턱 3개 가운데 어느 것을 첫 턱으로 삼을지, 구분되지 않는 방향 가운데 어느 쪽으로 놓을지에서 가장 덜 도는 것을 고른다
+        # 손목 각도: 턱을 댈 수 있는 방향, 턱 3개 가운데 첫 턱으로 삼을 것, 구분되지 않는 방향 가운데 놓을 쪽을 모두 늘어놓는다
+        g, label, mid = w["gio"], scene["labels"][scene["v"], scene["u"]], (r["x_mm"], r["y_mm"])
         (low, high), home_rz, period = w["wrist"], limits.tool_rotation_deg[2], self.reg["period"]
         lean = w["fix"]["turn_deg"] if w["fix"] else 0.0  # 사진 각도 - 로봇 각도
-        first = r["deg"] + place["jaw"] - w["jaw_off"] - lean
-        ways = [(a, b) for m in range(-6, 7) for n in range(-3, 4) if low <= (a := first + 120 * m) <= high and low <= (b := a + tray_angle.wrap(self.reg["dir"] - r["deg"]) + period * n) <= high and abs(b - a) <= TURN_MAX_DEG]
+        own = scene["p"][label == part["id"]]
+        ways = [(a, b) for jaw in grip_touch.jaw_choices(own, mid, part["body"], r["deg"]) for m in range(-6, 7) for n in range(-3, 4)
+                if low <= (a := r["deg"] + jaw - w["jaw_off"] - lean + 120 * m) <= high and low <= (b := a + tray_angle.wrap(self.reg["dir"] - r["deg"]) + period * n) <= high and abs(b - a) <= TURN_MAX_DEG]
         if not ways:
             raise ValueError("손목이 돌 수 있는 범위 안에서 집고 놓을 방법이 없습니다")
-        grip_rz, place_rz = min(ways, key=lambda q: abs(q[0] - home_rz) + abs(q[1] - q[0]))
+        turns: dict[float, list] = {}  # 첫 턱 각도(사진 좌표)마다 (집을 때, 놓을 때) 손목 각도. 덜 도는 것부터. 120° 돌린 것은 같은 자리다
+        for q in sorted(ways, key=lambda q: abs(q[0] - home_rz) + abs(q[1] - q[0])):
+            turns.setdefault(round((q[0] + w["jaw_off"] + lean) % 120, 3), []).append(q)
 
         # 턱 자리와 닫히는 길. 이미 옮긴 부품은 없는 것으로 본다
-        g, label = w["gio"], scene["labels"][scene["v"], scene["u"]]
         near = np.hypot(scene["p"][:, 0] - r["x_mm"], scene["p"][:, 1] - r["y_mm"]) < 100
         pts, label = scene["p"][near].T.copy(), label[near]
         pts[2][np.isin(label, [scene["parts"][n]["id"] for n in gone])] = 0.0
         small = ~np.isin(label, [q["id"] for q in scene["parts"] + scene["away"]]) & (np.hypot(pts[0] - r["x_mm"], pts[1] - r["y_mm"]) < 35)  # 몸통에 가려 떨어져 보이는 자기 조각과 가장자리
         bare = np.stack([q.ravel() for q in np.meshgrid(r["x_mm"] + np.arange(-80, 81, 2.0), r["y_mm"] + np.arange(-80, 81, 2.0))] + [np.zeros(81 * 81)])
         pts = np.c_[pts, bare]  # 사진 밖이나 그림자인 턱 자리는 빈 것으로 보고, 화면에서 사람이 눈으로 확인하게 한다(run의 clear_ok)
-        mine, jaw0 = np.r_[(label == part["id"]) | small, np.zeros(bare.shape[1], bool)], grip_rz + w["jaw_off"] + lean
-        found = w["checks"].blocked_jaws(pts, mine, r["x_mm"], r["y_mm"], grip_h, jaw0, g.JAW_OPEN_DIAMETER_MM, g.JAW_THICK_MM, g.JAW_WIDTH_MM)
-        found += w["checks"].blocked_paths(pts, mine, r["x_mm"], r["y_mm"], grip_h, jaw0, g.JAW_OPEN_DIAMETER_MM, g.JAW_WIDTH_MM, g.JAW_CLOSED_DIAMETER_MM)
-        if found:
-            raise ValueError(" / ".join(found))
+        mine = np.r_[(label == part["id"]) | small, np.zeros(bare.shape[1], bool)]
 
-        sx, sy = self._to_robot(w, *self._slot_xy(place, slot), place_rz)  # 칸도 사진에서 고른 자리라 집을 자리처럼 보정한다
-        (x, y), tip_z, put_z = self._to_robot(w, r["x_mm"], r["y_mm"], grip_rz), scene["table_z"] + grip_h, scene["table_z"] + grip_h + place["dz"] + SETTLE_MM
+        def build(jaw0: float, c: grip_touch.Contact) -> dict:
+            """이 자리로 집어 놓는 일. 턱이 다른 것에 걸리거나 팔이 못 가면 ValueError."""
+            found = w["checks"].blocked_jaws(pts, mine, c.x, c.y, grip_h, jaw0, g.JAW_OPEN_DIAMETER_MM, g.JAW_THICK_MM, g.JAW_WIDTH_MM)
+            found += w["checks"].blocked_paths(pts, mine, c.x, c.y, grip_h, jaw0, g.JAW_OPEN_DIAMETER_MM, g.JAW_WIDTH_MM, g.JAW_CLOSED_DIAMETER_MM)
+            if found:
+                raise ValueError(" / ".join(found))
+            why = None
+            for grip_rz, place_rz in turns[jaw0]:
+                try:
+                    path = self._grip_path(w, mid, (c.x, c.y), grip_h, grip_rz, place_rz, slot)
+                except ValueError as e:
+                    why = why or e
+                    continue
+                return {"i": i, "slot": slot, "turn": place_rz - grip_rz, "path": path, "grip_h": grip_h, "wide": c.reach * 2, "aside": math.dist((c.x, c.y), mid), "depth": part["top" if "tilt" in self.reg else "body"] - grip_h}
+            raise why
+
+        jaw = grip_touch.Jaw(g.JAW_WIDTH_MM, g.JAW_THICK_MM, g.JAW_CLOSED_DIAMETER_MM, g.JAW_OPEN_DIAMETER_MM)
+        return grip_touch.search(own, mid, grip_h, list(turns), jaw, build)
+
+    def _grip_path(self, w: dict, mid: tuple[float, float], grip: tuple[float, float], grip_h: float, grip_rz: float, place_rz: float, slot: int) -> list:
+        """사진 좌표 grip에서 집어 부품 가운데(mid)가 slot 칸에 오게 놓는 경로 6개. 팔이 못 가면 ValueError."""
+        mp, limits, place, scene, (gx, gy) = w["mp"], w["limits"], w["place"], self.scene, grip
+        # 비켜 잡은 만큼 놓을 때도 비켜야 부품 가운데가 칸에 온다. 비킨 방향은 부품과 함께 돈다
+        (slot_x, slot_y), turn = self._slot_xy(place, slot), math.radians(place_rz - grip_rz)
+        dx, dy = gx - mid[0], gy - mid[1]
+        put = slot_x + dx * math.cos(turn) - dy * math.sin(turn), slot_y + dx * math.sin(turn) + dy * math.cos(turn)
+        sx, sy = self._to_robot(w, *put, place_rz)  # 칸도 사진에서 고른 자리라 집을 자리처럼 보정한다
+        (x, y), tip_z, put_z = self._to_robot(w, gx, gy, grip_rz), scene["table_z"] + grip_h, scene["table_z"] + grip_h + place["dz"] + SETTLE_MM
         rx, ry, _ = limits.tool_rotation_deg
         at = lambda px, py, z, rz: w["io"].Pose(px, py, z, (rx, ry, rz))
         path = [
@@ -465,7 +486,7 @@ class Tray:
         why = pick_engine.reach(self.app.root, True, limits, [pose for _, pose, _ in path])[2]
         if why:
             raise ValueError(why)
-        return {"i": i, "slot": slot, "turn": place_rz - grip_rz, "path": path, "grip_h": grip_h, "depth": part["top" if "tilt" in self.reg else "body"] - grip_h}
+        return path
 
     def _next_pick(self, w: dict, gone: set[int], used: list[int], skip: dict[int, str]) -> dict | None:
         """잰 부품 가운데 지금 집을 수 있는 첫 번째. 없으면 None이고 이유가 skip에 남는다."""
@@ -530,7 +551,7 @@ class Tray:
         lost = [i for i, r in enumerate(self.results) if r["deg"] is None and len(used) < w["place"]["count"]]
         if not steps and not lost:
             raise SystemExit("옮길 수 있는 부품이 없습니다. " + " ".join(f"{i + 1}번: {why}." for i, why in skip.items()))
-        lines = [f"{s['i'] + 1}번 → {s['slot'] + 1}번 칸, {abs(s['turn']):.0f}° 돌림, 집는 깊이 {s['depth']:.0f} mm(손끝은 작업대 위 {s['grip_h']:.0f} mm)" for s in steps] + [f"{i + 1}번: 수직 위에서 다시 찍고, 재어지면 옮김" for i in lost] + [f"{i + 1}번은 지금 집을 수 없음: {why}" for i, why in skip.items()]
+        lines = [f"{s['i'] + 1}번 → {s['slot'] + 1}번 칸, {abs(s['turn']):.0f}° 돌림, 집는 깊이 {s['depth']:.0f} mm(손끝은 작업대 위 {s['grip_h']:.0f} mm), 세 손가락은 지름 {s['wide']:.0f} mm에서 닿음(부품 가운데에서 {s['aside']:.0f} mm 비켜 잡음)" for s in steps] + [f"{i + 1}번: 수직 위에서 다시 찍고, 재어지면 옮김" for i in lost] + [f"{i + 1}번은 지금 집을 수 없음: {why}" for i, why in skip.items()]
         lines += [f"주의: {n + 1}번 칸은 사진에 다 보이지 않습니다. 비었는지 직접 보세요" for n in range(w["place"]["count"]) if n not in self._used() and self._unseen(*self._slot_xy(w["place"], n))]
         self.job = {"token": secrets.token_hex(4), "place": w["place"]}
         far = steps[0]["path"] if steps else []

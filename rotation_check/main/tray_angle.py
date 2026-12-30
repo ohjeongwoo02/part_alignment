@@ -3,10 +3,11 @@
 - 등록: 사진 속 부품의 한 면(단자대 윗면, 홈 바닥, 커넥터 윗면)을 고르면 자를 높이, 읽을 원, 0° 방향, 구분 범위를 정한다(register)
 - 재기: 같은 원 위의 높이를 등록한 것과 비교한다(measure). 일치 점수가 낮거나 비슷한 방향이 둘이면 각도를 내지 않고 이유를 낸다
 - 화면에서 「기울어진 면」을 켜고 고른 면은 높이 대신 그 면의 수직 벡터(법선)를 작업대에 눕힌 방향으로 잰다(register_slope, measure_slope)
+- 화면에서 「선으로 재기」를 켜고 고르면 부품 테두리의 곧은 선으로 잰다(edge_line.py). 박스, 육각기둥처럼 윗면에 특이점이 없는 부품용이다
 - 가려서 깊이가 없는 곳은 높이 0이 아니라 모르는 곳이다. 점수를 낼 때 두 사진에서 모두 보인 자리만 쓴다
 - 높이는 사진에서 찾은 작업대 평면부터 잰다. 각도는 위에서 볼 때 베이스 X+가 0°, 반시계가 +다
 - 높이 지도는 compare_angle.py의 함수로 만든다
-앱(rotation_check_app.py)이 부른다. 단독 실행: python tray_angle.py (뒤에 디스크, 고정자, 스텝모터, 경사블록, 물결블록, S자블록을 붙이면 그것만)   가상 사진으로 자체 점검한다. 로봇과 카메라를 쓰지 않는다
+앱(rotation_check_app.py)이 부른다. 단독 실행: python tray_angle.py (뒤에 디스크, 고정자, 스텝모터, 경사블록, 물결블록, S자블록, 박스, 육각기둥을 붙이면 그것만)   가상 사진으로 자체 점검한다. 로봇과 카메라를 쓰지 않는다
 """
 
 import json
@@ -17,6 +18,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from edge_line import measure_edge, register_edge
 from compare_angle import GRID, HALF, LOW_MM, MATCH_MIN, NEAR_CAMERA_MM, RISE_MM, SAME_SHAPE, STEPS, peak, read_rings, shape, table_frame, to_grid, wrap
 
 AXIS_DEG, AXIS_SAME = 8.0, 0.9  # 특이점의 좌우 대칭축을 찾는 범위(°)와 닮아야 하는 정도
@@ -123,13 +125,13 @@ def cell_of(part: dict, xy) -> tuple[int, int]:
     return int(x), int(y)
 
 
-def pick(scene: dict, u: float, v: float) -> tuple[dict, tuple[int, int]]:
-    """사진에서 누른 픽셀 → (부품, 높이 지도 칸). 부품이 아니면 ValueError."""
+def pick(scene: dict, u: float, v: float, far_px: float = 8) -> tuple[dict, tuple[int, int]]:
+    """사진에서 누른 픽셀 → (부품, 높이 지도 칸). 부품에서 far_px 픽셀보다 멀면 ValueError."""
     d = np.hypot(scene["u"] - u, scene["v"] - v)
     d[scene["labels"][scene["v"], scene["u"]] == 0] = np.inf
     i = int(d.argmin())
     part = next((q for q in scene["parts"] if q["id"] == scene["labels"][scene["v"][i], scene["u"][i]]), None)
-    if d[i] > 8 or part is None:
+    if d[i] > far_px or part is None:
         raise ValueError("누른 자리에 부품이 없습니다. 부품 위를 누르세요.")
     if part["why"]:
         raise ValueError(f"이 부품은 쓸 수 없습니다. {part['why']}.")
@@ -370,9 +372,11 @@ FEATURE, SLOPE = ("cut", "gap", "dir", "period", "face_z", "area"), ("tilt", "lo
 
 
 def save_feature(path: Path, reg: dict) -> None:
-    keep = {n: float(reg[n]) for n in FEATURE + (SLOPE if "tilt" in reg else ())}
+    keep = {n: float(reg[n]) for n in FEATURE + (SLOPE if "tilt" in reg else ("edge",) if "edge" in reg else ())}
+    if "edge" in reg:
+        keep["wide"] = np.round(reg["wide"], 3).tolist()
     path.parent.mkdir(exist_ok=True)
-    path.write_text(json.dumps({**keep, "photo": reg.get("photo", "")} if "tilt" in reg else {**keep, "photo": reg.get("photo", ""), "radii": reg["radii"].tolist(), "rings": np.round(reg["rings"], 2).tolist(), "seen": reg["seen"].astype(int).tolist()}, ensure_ascii=False), encoding="utf-8")
+    path.write_text(json.dumps({**keep, "photo": reg.get("photo", "")} if "tilt" in reg or "edge" in reg else {**keep, "photo": reg.get("photo", ""), "radii": reg["radii"].tolist(), "rings": np.round(reg["rings"], 2).tolist(), "seen": reg["seen"].astype(int).tolist()}, ensure_ascii=False), encoding="utf-8")
 
 
 def load_feature(path: Path) -> dict:
@@ -380,6 +384,11 @@ def load_feature(path: Path) -> dict:
         reg = json.loads(path.read_text(encoding="utf-8"))
         if "tilt" in reg:
             if not reg["photo"] or not all(math.isfinite(reg[n]) for n in FEATURE + SLOPE):
+                raise ValueError
+            return reg
+        if "edge" in reg:
+            reg["wide"] = np.array(reg["wide"], float)
+            if not reg["photo"] or reg["wide"].shape != (STEPS,) or not np.isfinite(reg["wide"]).all() or not all(math.isfinite(reg[n]) for n in FEATURE + ("edge",)):
                 raise ValueError
             return reg
         reg["radii"], reg["rings"] = np.array(reg["radii"], float), np.array(reg["rings"], np.float32)
@@ -396,6 +405,8 @@ def load_feature(path: Path) -> dict:
 def measure(reg: dict, part: dict) -> dict:
     """특이점이 베이스 X축에서 몇 도에 있는지. 못 재면 deg가 None이고 why에 이유가 있다."""
     out = {"x_mm": float(part["mid"][0]), "y_mm": float(part["mid"][1]), "deg": None, "score": None, "why": part["why"]}
+    if "edge" in reg:
+        return out if part["why"] else measure_edge(reg, part, out)
     body = None if part["why"] else cut_body(part, reg["cut"])
     if body is None:
         return out | {"why": out["why"] or "등록한 부품보다 낮습니다"}
@@ -526,7 +537,7 @@ def fake_shot(name: str, poses: list[tuple[float, float, float]], k: dict, t: np
     return color, depth.astype(np.float32)
 
 
-FAKE_FACE = {"디스크": (14, 0), "고정자": (16, 0), "스텝모터": (23, 0), "경사블록": (12, 0), "물결블록": (10, 0), "S자블록": (16, 7)}  # 가상 부품의 특이점 자리(0° 방향, mm)
+FAKE_FACE = {"디스크": (14, 0), "고정자": (16, 0), "스텝모터": (23, 0), "경사블록": (12, 0), "물결블록": (10, 0), "S자블록": (16, 7), "박스": (24, 0), "육각기둥": (21, 0)}  # 가상 부품의 특이점 자리(0° 방향, mm)
 
 
 def tray_poses(rng, gap: float = 100.0) -> list[tuple[float, float, float]]:
@@ -545,8 +556,8 @@ def main() -> None:
         rng = np.random.default_rng(3)
         scene = find_parts(fake_shot(name, [(330, -165, 180)], k, t, table, rng)[1], k, t)  # 특이점이 카메라 쪽을 봐야 가려지지 않는다
         part = scene["parts"][0]
-        reg = (register_slope if name == "경사블록" else register)(part, *cell_of(part, (330 - fx, -165 - fy)))
-        assert reg["period"] == (180 if name in ("디스크", "S자블록") else 360) and (name == "S자블록" or abs(wrap(reg["dir"] - 180, reg["period"])) < 3), (name, reg["dir"], reg["period"])
+        reg = {"경사블록": register_slope, "박스": register_edge, "육각기둥": register_edge}.get(name, register)(part, *cell_of(part, (330 - fx, -165 - fy)))
+        assert reg["period"] == {"디스크": 180, "S자블록": 180, "박스": 180, "육각기둥": 60}.get(name, 360) and (name == "S자블록" or abs(wrap(reg["dir"] - 180, reg["period"])) < 3), (name, reg["dir"], reg["period"])
         errs, lost = [], 0
         for _ in range(4):
             poses = tray_poses(rng)

@@ -485,6 +485,11 @@ def shape(name: str, x: np.ndarray, y: np.ndarray) -> np.ndarray:
         return np.where((np.abs(x) <= 20) & (np.abs(y) <= 20), 22 + 5 * np.sin(np.pi * x / 20), 0.0)
     if name == "S자블록":  # 윤곽이 위에서 볼 때 S자. 윗면은 평평하다
         return np.where((np.abs(x) <= 22) & (np.abs(y - 10 * np.sin(np.pi * x / 22)) <= 7), 25.0, 0.0)
+    if name == "박스":
+        return np.where((np.abs(x) <= 25) & (np.abs(y) <= 20), 30.0, 0.0)
+    if name == "육각기둥":  # 마주 보는 면 사이 44. 0° 쪽이 면이다. 속은 비었다
+        out = np.max([np.abs(x * math.cos(a) + y * math.sin(a)) for a in np.radians((0, 60, 120))], axis=0)
+        return np.where(out > 22, 0.0, np.where(out < 17, 4.0, 32.0))
     if name == "경사블록":  # 40×40×30에서 0° 쪽 윗모서리를 45°로 깎은 것
         return np.where((np.abs(x) <= 20) & (np.abs(y) <= 20), np.minimum(30.0, 34.0 - x), 0.0)
     h = np.where((np.abs(x) <= 30) & (np.abs(y) <= 10), 20.0, 0.0)

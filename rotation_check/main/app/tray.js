@@ -190,7 +190,7 @@ function show(next) {
       if (key === "count") continue;
       const label = document.createElement("label"), input = document.createElement("input"), [low, high] = data.place_ranges[key];
       Object.assign(input, { type: "number", name: key, min: low, max: high, step: "any", value });
-      label.append(`${data.place_labels[key]} (${{ jaw: "°", preset: "번" }[key] || "mm"})`, input);
+      label.append(`${data.place_labels[key]} (${{ preset: "번" }[key] || "mm"})`, input);
       $(["x", "y", "step"].includes(key) ? "#place-main" : "#place-grip").append(label);
     }
   }
@@ -198,11 +198,11 @@ function show(next) {
   $("#slots").textContent = `${data.used.map((n) => n + 1).join(", ")}번 칸에 부품이 놓인 것으로 기록되어 있습니다`;
   const g = data.reg;
   $("#reg").textContent = !g ? ""
-    : `${data.name ? `「${data.name}」 ` : ""}${g.tilt ? `${g.tilt.toFixed(0)}° 기울어진 면, 넓이 ${g.area.toFixed(0)} mm². 이 면의 수직 벡터(법선) 방향으로 잽니다. ` : `높이 ${g.face_z.toFixed(1)} mm인 면, 넓이 ${g.area.toFixed(0)} mm², 주변과 높이 차이 ${g.gap.toFixed(1)} mm. `}${g.period === 360 ? "한 바퀴 전체에서 방향을 구분합니다." : `${g.period.toFixed(0)}° 돌아간 것은 구분하지 못합니다.`}`;
+    : `${data.name ? `「${data.name}」 ` : ""}${g.edge ? `길이 ${g.edge.toFixed(0)} mm인 옆선. 이 선과 직각인 바깥쪽 방향으로 잽니다. ` : g.tilt ? `${g.tilt.toFixed(0)}° 기울어진 면, 넓이 ${g.area.toFixed(0)} mm². 이 면의 수직 벡터(법선) 방향으로 잽니다. ` : `높이 ${g.face_z.toFixed(1)} mm인 면, 넓이 ${g.area.toFixed(0)} mm², 주변과 높이 차이 ${g.gap.toFixed(1)} mm. `}${g.period === 360 ? "한 바퀴 전체에서 방향을 구분합니다." : `${g.period.toFixed(0)}° 돌아간 것은 구분하지 못합니다.`}`;
   $("#reg-box").hidden = !g;
   if (g) {
     $("#reg-photo").src = `data:image/jpeg;base64,${g.photo}`;
-    $("#reg-note").textContent = g.photo_old ? "사진 없이 등록한 것이라 저장된 높이로 그린 그림입니다. 밝을수록 높습니다. 다시 등록하면 사진이 나옵니다." : "등록할 때 찍은 사진입니다. 노란 면이 고른 면, 화살표가 놓을 방향입니다.";
+    $("#reg-note").textContent = g.photo_old ? "사진 없이 등록한 것이라 저장된 높이로 그린 그림입니다. 밝을수록 높습니다. 다시 등록하면 사진이 나옵니다." : "등록할 때 찍은 사진입니다. 노란 곳이 고른 면이나 선, 화살표가 놓을 방향입니다.";
   }
   if (data.photo) $("#photo").src = `/api/image/tray?t=${Date.now()}`;
   // 이미 놓은 칸에 있는 부품이면 놓을 각도와의 차이를 보여 준다
@@ -254,7 +254,7 @@ function show(next) {
   $("#lost").hidden = !lost;
   $("#lost").textContent = `각도를 못 잰 부품이 ${lost}개 있습니다. 로봇이 카메라를 그 위로 옮겨 다시 찍습니다.`;
   const known = { 5: "고정자용", 6: "올덤용", 7: "스텝모터용" }[data.place.preset];
-  $("#grip").textContent = `그리퍼 설정은 파지 번호 ${data.place.preset}번${known ? `(${known})` : ""}, 집는 깊이 ${data.place.depth} mm입니다. 부품과 다르면 아래 「놓는 자리와 집는 설정 바꾸기」에서 고치세요.`;
+  $("#grip").textContent = `그리퍼 설정은 파지 번호 ${data.place.preset}번${known ? `(${known})` : ""}, 손끝 높이는 작업대 위 ${data.place.tip} mm입니다. 부품과 다르면 아래 「놓는 자리와 집는 설정 바꾸기」에서 고치세요.`;
   $("#result").hidden = !done.length;
   $("#no-result").hidden = done.length > 0;
   $("#keep").hidden = data.used.length >= data.place.count;
@@ -285,13 +285,15 @@ async function guarded(work) {
 }
 
 const pick = (u, v) => guarded(async () => {
-  const got = await api("/api/tray/pick", { u, v, slope: $("#slope").checked });
+  const got = await api("/api/tray/pick", { u, v, slope: $("#slope").checked, edge: $("#edge").checked });
   if (!got.ok) return notice("warn", "이 자리는 쓸 수 없습니다", got.reason);
   fresh = false; // 등록한 자세 그대로인 사진이라 돌릴 것이 없다. 부품을 돌려 놓고 다시 찍게 한다
   registering = data.real; // 실제 장비에서는 이름을 저장할 때까지 이 단계에 둔다
   show(got);
-  notice("ok", "면을 골랐습니다", data.real ? "등록 사진의 화살표가 맞으면 이름을 저장하세요. 틀리면 사진에서 다시 누르세요." : "이제 부품을 다른 각도로 놓고 찍습니다.");
+  notice("ok", got.reg.edge ? "선을 골랐습니다" : "면을 골랐습니다", data.real ? "등록 사진의 화살표가 맞으면 이름을 저장하세요. 틀리면 사진에서 다시 누르세요." : "이제 부품을 다른 각도로 놓고 찍습니다.");
 });
+
+for (const [mine, other] of [["#slope", "#edge"], ["#edge", "#slope"]]) $(mine).addEventListener("change", (e) => { if (e.target.checked) $(other).checked = false; }); // 둘 중 하나만
 
 $("#photo").addEventListener("click", (e) => {
   if (!registering) return;
