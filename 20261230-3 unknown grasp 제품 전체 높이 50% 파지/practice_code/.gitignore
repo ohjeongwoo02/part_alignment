@@ -1,0 +1,4 @@
+captures/
+__pycache__/
+*.db
+grip_fix_old.json
