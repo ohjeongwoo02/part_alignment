@@ -113,7 +113,7 @@ def measure_edge(reg: dict, part: dict, out: dict) -> dict:
     i = int(off.argmin())
     out |= {"score": float(np.clip(np.corrcoef(np.roll(reg["wide"], i), now)[0, 1], 0, 1))}
     if off[i] > OFF_MM:
-        return out | {"why": f"테두리가 등록한 것과 {off[i]:.1f} mm 다릅니다(기준 {OFF_MM:.1f} mm). 일부가 가려졌거나 다른 부품입니다"}
+        return out | {"why": f"테두리가 등록한 것과 {off[i]:.1f} mm 다릅니다(기준 {OFF_MM:.1f} mm). 일부가 가려졌거나 다른 부품입니다", "differs": bool(off[i] > 3)}
     low, mid, high = off[i - 1] ** 2, off[i] ** 2, off[(i + 1) % STEPS] ** 2
     bend = low - 2 * mid + high
     turn = (i + (0.5 * (low - high) / bend if bend > 0 else 0.0)) * 360 / STEPS

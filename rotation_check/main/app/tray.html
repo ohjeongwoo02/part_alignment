@@ -21,6 +21,17 @@
     .screen > * { width: 100%; height: 100%; display: block; object-fit: contain; }
     .screen.pick #photo, .screen.pick #cloud, .screen.edit #map { cursor: crosshair; }
     #cloud { touch-action: none; }
+    #place h3 { margin: 0.4rem 0 0; }
+    .teach { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; border: 1px solid var(--line, #c9d2d8); border-radius: 8px; padding: 0.5rem 0.8rem; margin: 0; }
+    #jog { width: min(1180px, 96vw); max-width: none; }
+    #jog-live { display: grid; grid-template-columns: minmax(0, 1fr) 19rem; gap: 1rem; align-items: start; }
+    #jog-live[hidden] { display: none; }
+    #jog-view { width: 100%; background: #16222b; border-radius: 8px; display: block; }
+    #jog-view text { font-size: 30px; font-weight: 700; text-anchor: middle; fill: #fff; paint-order: stroke; stroke: #000; stroke-width: 6px; }
+    #jog-side { display: grid; gap: 0.7rem; }
+    #jog-side p { margin: 0; }
+    #jog-side kbd { border: 1px solid #8b99a3; border-radius: 4px; padding: 0 0.35rem; background: #fff; }
+    @media (max-width: 800px) { #jog-live { grid-template-columns: 1fr; } }
     #map text { font-size: 18px; font-weight: 700; text-anchor: middle; dominant-baseline: central; fill: var(--ink); }
     #map .on-dark { fill: #fff; font-size: 13px; }
     #cap { margin-top: 0.6rem; max-width: 46rem; }
@@ -168,7 +179,7 @@
             <p id="grip"></p>
             <div>
               <label class="estop"><input type="checkbox" id="estop"><span>비상정지 버튼 옆에 사람이 있고, 로봇 주변에 아무도 없습니다.</span></label>
-              <label class="estop"><input type="checkbox" id="clear-ok"><span>부품과 놓을 칸 둘레 7 cm 안에 다른 물건이 없습니다. 사진에 안 보이는 곳도 눈으로 봤습니다.</span></label>
+              <label class="estop"><input type="checkbox" id="clear-ok"><span>부품, 놓을 칸, 보관할 곳 둘레 7 cm 안에 다른 물건이 없습니다. 사진에 안 보이는 곳도 눈으로 봤습니다.</span></label>
             </div>
             <button type="button" id="run" class="btn btn-go">정렬 시작</button>
             <p id="why" class="why"></p>
@@ -191,18 +202,39 @@
       </div>
 
       <details class="setup" id="setup">
-        <summary>놓는 자리와 집는 설정 바꾸기</summary>
+        <summary>자리 티칭과 집는 설정 바꾸기</summary>
         <div>
-          <p class="hint">열어 둔 동안 왼쪽 「놓을 자리」 그림을 누르면 자리가 바뀝니다. 먼저 사진을 찍어야 하고, 흰 점선 안에만 놓을 수 있습니다.</p>
+          <ol class="todo">
+            <li>아래에서 정할 자리를 하나 고릅니다.</li>
+            <li>펜던트로 손가락 끝을 그 자리 가운데 위로 옮기고 「지금 로봇 자리로 정하기」를 누릅니다. 사진을 찍은 뒤 왼쪽 그림을 눌러도 됩니다.</li>
+            <li>세 자리를 다 정했으면 「설정 저장」을 누릅니다.</li>
+          </ol>
           <p id="want"></p>
+          <p id="area"></p>
           <div id="place">
+            <fieldset class="teach"><legend>정할 자리</legend>
+              <label><input type="radio" name="teach" value="pick"> 잡을 자리</label>
+              <label><input type="radio" name="teach" value="put" checked> 놓을 자리(1번 칸)</label>
+              <label><input type="radio" name="teach" value="other"> 보관할 곳(다른 물품)</label>
+            </fieldset>
+            <button type="button" id="here" class="btn" style="justify-self: start">지금 로봇 자리로 정하기</button>
+            <button type="button" id="jog-open" class="btn" style="justify-self: start">카메라 화면 보며 키보드로 옮기기</button>
+            <h3>잡을 자리</h3>
+            <div id="place-pick" class="place"></div>
+            <p class="hint">이 정사각형 안의 부품만 찾습니다. 한 변을 0으로 두면 놓을 자리를 뺀 곳에서 자동으로 정합니다.</p>
+            <h3>놓을 자리</h3>
             <p class="field"><label for="count">옮길 개수</label><select id="count" name="count"><option value="1">한 개만 (시험)</option><option value="6">여섯 개까지</option></select></p>
             <div id="place-main" class="place"></div>
-            <button type="button" id="here" class="btn" style="justify-self: start">지금 로봇 자리를 1번 칸으로</button>
+            <h3>보관할 곳</h3>
+            <p class="field"><label for="other">등록한 부품이 아니면</label><select id="other" name="other"><option value="0">그대로 두기</option><option value="1">보관할 곳에 놓기</option></select></p>
+            <div id="place-other" class="place"></div>
+            <p class="hint">수직 위에서 다시 찍어도 등록한 부품과 모양이 다르면 돌리지 않고 여기에 놓습니다. 통을 두었으면 높이에 통 높이를 넣으세요. 한 번에 하나만 놓고, 치운 뒤 「칸을 비웠음」을 눌러야 다음 것을 놓습니다. 잡는 힘은 아래 파지 번호를 같이 씁니다.</p>
+            <h3>집는 설정</h3>
             <div id="place-grip" class="place"></div>
           </div>
-          <p class="hint">파지 번호는 그리퍼에 저장된 번호입니다(고정자 5, 올덤 6, 스텝모터 7). 높이 차이는 놓을 곳이 작업대보다 얼마나 높은지입니다. 손끝 높이는 집을 때 손가락 끝이 작업대에서 떨어진 거리입니다. 작을수록 깊이 내려가고 10 mm가 가장 낮습니다. 보통 부품 높이의 절반이 알맞습니다. 손가락 방향과 잡는 자리는 부품 모양을 보고 자동으로 정합니다.</p>
+          <p class="hint">파지 번호는 그리퍼에 저장된 번호입니다(고정자 5, 올덤 6, 스텝모터 7). 높이 차이는 놓을 곳이 작업대보다 얼마나 높은지입니다. 손끝 높이는 집을 때 손가락 끝이 작업대에서 떨어진 거리입니다. 작을수록 깊이 내려가고 10 mm가 가장 낮습니다. 0을 넣으면 부품마다 몸통 높이의 절반으로 자동으로 정합니다(축처럼 솟은 곳은 뺍니다). 손가락 방향과 잡는 자리는 부품 모양을 보고 자동으로 정합니다.</p>
           <p class="field"><button type="button" id="save-place" class="btn btn-primary">설정 저장</button><span id="unsaved" class="why" hidden>저장하지 않은 값이 있습니다</span></p>
+          <p class="hint">설정은 rotation_check/main/tray_place.json에 저장됩니다. 이 파일을 GitHub에 올리면 다른 사람도 같은 자리를 씁니다.</p>
         </div>
       </details>
     </div>
@@ -226,6 +258,28 @@
     <details id="ask-more"><summary>첫 부품의 이동 경로</summary><ul id="ask-path" class="confirm-list"></ul></details>
     <p><strong>「로봇 움직이기」를 누르면 바로 움직입니다.</strong> 멈추려면 펜던트 비상정지를 누르세요.</p>
     <form method="dialog" class="btn-row end" style="margin-top: 1rem"><button data-free class="btn btn-quiet" value="no" autofocus>취소</button><button data-free class="btn btn-go" value="yes">로봇 움직이기</button></form>
+  </dialog>
+  <dialog id="jog" aria-labelledby="jog-title">
+    <h2 id="jog-title">카메라 화면 보며 자리 정하기</h2>
+    <div id="jog-start">
+      <p>시작하면 <strong>손끝이 작업대 위 약 16 cm까지 곧게 내려옵니다.</strong> 그 뒤에는 키를 한 번 누를 때마다 정한 거리만큼 움직입니다. 작업대 위 물건에 닿는지는 프로그램이 보지 않으니 로봇을 보면서 누르세요.</p>
+      <label class="estop"><input type="checkbox" id="jog-ok"><span>비상정지 버튼 옆에 사람이 있고, 로봇 주변과 그리퍼 아래에 아무것도 없습니다.</span></label>
+    </div>
+    <div id="jog-live" hidden>
+      <svg id="jog-view" viewBox="0 0 1280 1024" role="img" aria-label="손목 카메라 화면. 십자가 손끝이 내려갈 자리"><image id="jog-photo" width="1280" height="1024"/><g id="jog-marks"></g></svg>
+      <div id="jog-side">
+        <p id="jog-at" style="font-size: 1.15rem; font-weight: 700"></p>
+        <p><kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> 화면 방향으로 이동<br><kbd>W</kbd> 올리기 <kbd>S</kbd> 내리기</p>
+        <p class="field"><label for="jog-step">한 번에</label><select id="jog-step" data-free><option value="1">1 mm</option><option value="5">5 mm</option><option value="10" selected>10 mm</option></select></p>
+        <p>십자가 원하는 곳에 오면 누르세요.</p>
+        <button type="button" data-free class="btn" data-teach="pick">여기를 잡을 자리로</button>
+        <button type="button" data-free class="btn" data-teach="put">여기를 놓을 자리로</button>
+        <button type="button" data-free class="btn" data-teach="other">여기를 보관할 곳으로</button>
+        <p class="hint">십자는 손끝이 곧게 내려가 작업대에 닿을 자리입니다.</p>
+      </div>
+    </div>
+    <p id="jog-say" class="why" role="status"></p>
+    <div class="btn-row end"><button type="button" data-free id="jog-stay" class="btn btn-quiet">취소</button><button type="button" data-free id="jog-go" class="btn btn-go">로봇 연결하고 시작</button></div>
   </dialog>
   <div id="moving" class="moving" role="alert" hidden><p><strong>로봇이 움직입니다.</strong> 이 화면으로는 멈출 수 없습니다. 멈추려면 <strong>펜던트 비상정지</strong>를 누르세요.<br><span id="now"></span></p></div>
   <script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>

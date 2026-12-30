@@ -158,3 +158,14 @@ python screen.py real     # 실제 카메라와 로봇
 - 트레이를 옮기면 `part_angle.py`의 `TRAY_BOX`를 고친다.
 - 바구니는 ② 바로 위에 둔다(가운데 X 435.6 Y -51.7). 벽이 사진 밖에 있어도 `basket.json`의 자리로 손가락이 피한다. `basket.json`은 장비마다 달라 저장소에 올리지 않는다.
 - 12/30 실제 로봇: 아는 부품 네 개(올덤 1, 고정자 1, 모터 2) 모두 ±2° 안(고정자는 한 번 다시 맞춤), 모르는 물건 두 개를 바구니에 넣음.
+
+## 모르는 물건 하나 집기
+
+`pick_unknown.py`는 등록하지 않은 부품 하나를 전체 높이(솟은 곳 포함)의 절반에서 잡는다. 트레이 위에 있으면 트레이 윗면부터 잰다.
+
+| 실행 | 하는 일 |
+|---|---|
+| `python pick_unknown.py demo` | 가짜 점으로 계산만 한다 |
+| `python pick_unknown.py plan` | 사진만 찍어 잡을 자리를 저장소의 `사진/`에 남긴다. 로봇과 그리퍼에 연결하지 않는다 |
+| `python pick_unknown.py real over` | 집지 않고 잡을 자리 위까지만 간다 |
+| `python pick_unknown.py real` | 집어서 옮긴다 |

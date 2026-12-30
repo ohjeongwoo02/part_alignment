@@ -31,7 +31,12 @@ BLIND_PX = 61  # 깊이가 이보다 넓게 빈 곳은 사진 위아래 끝이�
 SEEN_MIN = 0.4  # 등록한 높이 차이 가운데 이 비율보다 적게 보이는 방향은 점수를 내지 않는다(가상 부품 시험으로 정했다)
 SHIFT_MM = 1.6  # 중심을 무게중심에서 이만큼까지 옮겨 본다
 HALF_SAME = 0.9  # 반 바퀴 돌린 모양과 이만큼 같으면 앞뒤를 구분할 수 없는 부품으로 본다
+FACE_TOL_MM, FACE_SEEN, FACE_GAP = 2.5, 0.3, 0.3  # measure_outline: 특이점 면의 높이 차이(mm), 보여야 하는 비율, 다른 방향보다 더 보여야 하는 비율. 12/30 실제 사진에서 맞는 방향은 0.52 이상, 틀린 방향은 0 이하였다
+FIT_NEAR, ROUND_MM, SIZE_TOL_MM = 0.15, 0.6, 1.5  # 함께 볼 테두리 점수 차이, 테두리 반지름의 흔들림이 이보다 작으면 둥근 부품, 윗면 반지름 차이
 RIVAL_GAP = 0.05  # 두 번째로 잘 맞는 방향과 점수 차이가 이보다 작으면 정하지 않는다
+
+OTHER_SCORE = 0.6  # 일치 점수가 이보다 낮아야 등록한 부품이 아니라고 본다. 커넥터가 가려진 가상 스텝모터는 0.68 이상이었다
+OTHER_TOP_MM = 4.0  # 맨 위 높이가 등록한 것과 이보다 다르면 등록한 부품이 아니다
 
 SLOPE_DEG = (15.0, 70.0)  # 이만큼 기운 면만 법선으로 잰다. 덜 기울면 방향이 흔들리고, 더 기울면 위에서 거의 안 보인다
 SLOPE_MM2 = 40.0  # 법선을 낼 면의 가장 작은 넓이
@@ -139,6 +144,25 @@ def pick(scene: dict, u: float, v: float, far_px: float = 8) -> tuple[dict, tupl
 
 
 # ---------- 원둘레 높이와 일치 점수 ----------
+
+def top_outline(part: dict) -> tuple[np.ndarray, np.ndarray] | None:
+    """몸통 윗면을 감싸는 볼록한 테두리의 (중심, 0.5°마다 중심에서 테두리까지 mm). 옆으로 나온 낮은 것과 그림자는 넣지 않아, 비스듬히 찍혀도 밀리지 않는다."""
+    count, labels, stats, _ = cv2.connectedComponentsWithStats((part["low"] > 0.7 * part["body"]).astype(np.uint8))
+    near = labels[HALF - 25 : HALF + 26, HALF - 25 : HALF + 26]  # 가운데 10 mm 안에 걸친 것이 이 부품이다
+    sizes = [(stats[i, 4], i) for i in range(1, count) if (near == i).any()]
+    if not sizes:
+        return None
+    ys, xs = np.nonzero(labels == max(sizes)[1])
+    hull = cv2.convexHull(np.c_[xs, ys].astype(np.int32))[:, 0].astype(float)
+    m = cv2.moments(hull.astype(np.float32))
+    if m["m00"] < 200:
+        return None
+    c = np.array([m["m10"], m["m01"]]) / m["m00"]
+    line = np.concatenate([np.linspace(a, b, 60, endpoint=False) for a, b in zip(hull, np.roll(hull, -1, 0))]) - c
+    turn = np.degrees(np.arctan2(line[:, 1], line[:, 0])) % 360
+    order = np.argsort(turn)
+    return c, np.interp(np.arange(STEPS) * 360 / STEPS, turn[order], np.hypot(*line[order].T) * GRID, period=360)
+
 
 def cut_body(part: dict, cut: float) -> dict | None:
     """cut보다 높은 곳만 남기고 무게중심을 구한다. 그림자로 끊긴 조각도 함께 쓴다. 남는 것이 없으면 None."""
@@ -309,13 +333,13 @@ def measure_slope(reg: dict, part: dict, out: dict) -> dict:
     """등록한 면과 기울기, 높이가 같은 면을 찾아 법선 방향을 낸다. 점수는 등록한 넓이 가운데 보인 비율이다."""
     faces = slope_faces(part, reg["tilt"], reg["low"], reg["high"])
     if not faces:
-        return out | {"why": f"{reg['tilt']:.0f}° 기운 면이 보이지 않습니다. 카메라 반대쪽을 보고 있거나 다른 부품입니다"}
+        return out | {"why": f"{reg['tilt']:.0f}° 기운 면이 보이지 않습니다. 카메라 반대쪽을 보고 있거나 다른 부품입니다", "differs": True}
     best = faces[0]
     out |= {"score": min(1.0, best["area"] / reg["area"])}
     if out["score"] < SLOPE_SEEN:
         return out | {"why": f"기울어진 면이 {out['score'] * 100:.0f}%만 보입니다(기준 {SLOPE_SEEN * 100:.0f}%)"}
     if best["area"] > 1.5 * reg["area"]:
-        return out | {"why": "기울어진 면이 등록한 것보다 훨씬 넓습니다. 다른 부품입니다"}
+        return out | {"why": "기울어진 면이 등록한 것보다 훨씬 넓습니다. 다른 부품입니다", "differs": True}
     if any(q["area"] > 0.6 * best["area"] and abs(wrap(q["deg"] - best["deg"], reg["period"])) > 10 for q in faces[1:]):
         return out | {"why": "비슷하게 기운 면이 둘이라 정할 수 없습니다"}
     return out | {"deg": float(wrap(best["deg"], reg["period"]))}
@@ -362,6 +386,12 @@ def register(part: dict, sx: int, sy: int, center: np.ndarray | None = None) -> 
         if half(scores) >= HALF_SAME and (rise * np.roll(ref[1], STEPS // 2, 1)).sum() > 0.8 * rise.sum():  # 맞은편이 가려져 못 본 것은 같다고 하지 않는다
             return register(part, sx, sy, (body["c"] + moved) / 2)
     twins = [abs(wrap(d)) for d, s in tops(match(ref, ref))[1:] if s >= (SAME_SHAPE if center is None else HALF_SAME)]
+    outline = top_outline(part)
+    if not twins and center is None and outline is not None and outline[1].std() > ROUND_MM:
+        ref = read_part(part, {**body, "c": outline[0]}, every[keep])
+        # 거울 대칭으로 다듬은 방향이 아니라 누른 면의 방향을 쓴다. 테두리와 함께 저장하므로 언제나 같은 기준이다
+        return {"cut": cut, "radii": every[keep], "rings": ref[0], "seen": ref[1], "gap": gap, "dir": wrap(math.degrees(toward)), "period": 360.0, "hull": outline[1],
+                "face_z": float(np.median(part["low"][cells])), "area": float(cells.sum() * GRID**2), "cells": cells}
     return {
         "cut": cut, "radii": every[keep], "rings": ref[0], "seen": ref[1], "gap": gap, "dir": wrap(mirror_axis(ref, math.degrees(toward))), "period": 360 / round(360 / min(twins)) if twins else 360.0,
         "face_z": float(np.median(part["low"][cells])), "area": float(cells.sum() * GRID**2), "cells": cells,
@@ -372,7 +402,9 @@ FEATURE, SLOPE = ("cut", "gap", "dir", "period", "face_z", "area"), ("tilt", "lo
 
 
 def save_feature(path: Path, reg: dict) -> None:
-    keep = {n: float(reg[n]) for n in FEATURE + (SLOPE if "tilt" in reg else ("edge",) if "edge" in reg else ())}
+    keep = {n: float(reg[n]) for n in FEATURE + (SLOPE if "tilt" in reg else ("edge",) if "edge" in reg else ()) + (("top",) if "top" in reg else ())}
+    if "hull" in reg:
+        keep["hull"] = np.round(reg["hull"], 3).tolist()
     if "edge" in reg:
         keep["wide"] = np.round(reg["wide"], 3).tolist()
     path.parent.mkdir(exist_ok=True)
@@ -382,6 +414,8 @@ def save_feature(path: Path, reg: dict) -> None:
 def load_feature(path: Path) -> dict:
     try:
         reg = json.loads(path.read_text(encoding="utf-8"))
+        if "top" in reg and not math.isfinite(reg["top"]):
+            raise ValueError
         if "tilt" in reg:
             if not reg["photo"] or not all(math.isfinite(reg[n]) for n in FEATURE + SLOPE):
                 raise ValueError
@@ -393,6 +427,10 @@ def load_feature(path: Path) -> dict:
             return reg
         reg["radii"], reg["rings"] = np.array(reg["radii"], float), np.array(reg["rings"], np.float32)
         reg["seen"] = np.array(reg["seen"], np.float32)
+        if "hull" in reg:
+            reg["hull"] = np.array(reg["hull"], float)
+            if reg["hull"].shape != (STEPS,) or not np.isfinite(reg["hull"]).all():
+                raise ValueError
         if reg["rings"].shape != (len(reg["radii"]), STEPS) or reg["seen"].shape != reg["rings"].shape or not all(math.isfinite(reg[n]) for n in FEATURE):
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError):
@@ -402,17 +440,49 @@ def load_feature(path: Path) -> dict:
 
 # ---------- 재기 ----------
 
+def measure_outline(reg: dict, part: dict, body: dict, out: dict) -> dict:
+    """윗면이 둥글지 않은 부품(네모난 모터). 특이점이 보이는 자리로 대략의 방향을, 윗면 테두리로 정확한 각도를 정한다.
+    몸통이 네모면 원둘레 일치 점수는 90° 틀린 방향도 0.93까지 나와 쓸 수 없다(12/30 실제 사진)."""
+    found = top_outline(part)
+    if found is None:
+        return out | {"why": "부품 윗면을 찾지 못했습니다"}
+    c, wide = found
+    out |= {"x_mm": float(part["mid"][0] + (c[0] - HALF) * GRID), "y_mm": float(part["mid"][1] + (c[1] - HALF) * GRID)}
+    if abs(wide.mean() - reg["hull"].mean()) > SIZE_TOL_MM:
+        return out | {"score": 0.0, "why": "윗면 크기가 등록한 부품과 다릅니다", "differs": True}
+    a, b = reg["hull"] - reg["hull"].mean(), wide - wide.mean()
+    fit = np.fft.irfft(np.conj(np.fft.rfft(a)) * np.fft.rfft(b), STEPS) / max(float(np.linalg.norm(a) * np.linalg.norm(b)), 1e-6)
+    out |= {"score": float(fit.max())}
+    if fit.max() < MATCH_MIN:
+        return out | {"why": f"윗면 모양이 {math.floor(fit.max() * 100)}%만 맞습니다(기준 {MATCH_MIN * 100:.0f}%)", "differs": fit.max() < OTHER_SCORE}
+    heights, seen = read_part(part, {**body, "c": c}, reg["radii"])
+    turn = np.arange(STEPS) * 360 / STEPS
+    level = lambda h, s: (s > 0) & (np.abs(h - reg["face_z"]) < FACE_TOL_MM)
+    # 카메라 쪽에 따라 특이점의 안쪽이나 바깥쪽만 보이므로 반지름은 따지지 않고, 각도마다 그 높이의 면이 1.5 mm 넘게 이어지는지만 본다
+    face = ((level(reg["rings"], reg["seen"]).sum(0) >= 3) & (np.abs(wrap(turn - reg["dir"])) < 60)).astype(float)
+    same = level(heights, seen).sum(0) >= 3
+    vote = np.where(same, 1.0, np.where((seen > 0).mean(0) > 0.7, -1.0, 0.0))  # 잘 보이는데 그 높이가 없으면 뺀다. 가려진 곳은 세지 않는다
+    # 테두리가 맞는 방향마다 특이점이 얼마나 보이는지
+    ways = [(float((np.roll(face, round(d * STEPS / 360)) * vote).sum() / max(face.sum(), 1)), d) for d, s in tops(fit) if s > fit.max() - FIT_NEAR]
+    ways.sort(reverse=True)
+    if ways[0][0] < FACE_SEEN or (len(ways) > 1 and ways[0][0] - ways[1][0] < FACE_GAP):
+        return out | {"why": f"특이점이 {max(ways[0][0], 0) * 100:.0f}%만 보여 방향을 정할 수 없습니다"}
+    return out | {"deg": float(wrap(reg["dir"] + ways[0][1], 360))}
+
+
 def measure(reg: dict, part: dict) -> dict:
-    """특이점이 베이스 X축에서 몇 도에 있는지. 못 재면 deg가 None이고 why에 이유가 있다."""
+    """특이점이 베이스 X축에서 몇 도에 있는지. 못 재면 deg가 None이고 why에 이유가 있다. 모양이 등록한 부품과 확실히 다르면 differs도 True다."""
     out = {"x_mm": float(part["mid"][0]), "y_mm": float(part["mid"][1]), "deg": None, "score": None, "why": part["why"]}
     if "edge" in reg:
         return out if part["why"] else measure_edge(reg, part, out)
     body = None if part["why"] else cut_body(part, reg["cut"])
     if body is None:
-        return out | {"why": out["why"] or "등록한 부품보다 낮습니다"}
+        return out | {"why": out["why"] or "등록한 부품보다 낮습니다", "differs": not out["why"]}
     out |= {"x_mm": float(part["mid"][0] + (body["c"][0] - HALF) * GRID), "y_mm": float(part["mid"][1] + (body["c"][1] - HALF) * GRID)}
     if "tilt" in reg:
         return measure_slope(reg, part, out)
+    if "hull" in reg:
+        return measure_outline(reg, part, body, out)
     ref = (reg["rings"], reg["seen"])
     if reg["period"] == 180:  # 등록할 때처럼 중심을 맞춘다. 다른 부품에 쓰면 네모난 몸통이 90° 틀린 방향에도 맞는다(가상 스텝모터에서 확인)
         scores, _ = settle(ref, part, body, reg["radii"], lambda s: float(s.max()))
@@ -424,10 +494,17 @@ def measure(reg: dict, part: dict) -> dict:
     (deg, score), rivals = found[0], [s for d, s in found[1:] if abs(wrap(d - found[0][0], reg["period"])) > 10]
     out |= {"score": score}
     if score < MATCH_MIN:
-        return out | {"why": f"일치 점수가 {math.floor(score * 100) / 100:.2f}로 낮습니다(기준 {MATCH_MIN:.2f}). 특이점이 가려졌거나 다른 부품입니다"}
+        return out | {"why": f"일치 점수가 {math.floor(score * 100) / 100:.2f}로 낮습니다(기준 {MATCH_MIN:.2f}). 특이점이 가려졌거나 다른 부품입니다", "differs": score < OTHER_SCORE}
     if rivals and score - rivals[0] < RIVAL_GAP:
         return out | {"why": "비슷하게 맞는 방향이 둘이라 정할 수 없습니다"}
     return out | {"deg": float(wrap(reg["dir"] + deg, reg["period"]))}
+
+
+def is_other(reg: dict, part: dict, result: dict) -> bool:
+    """못 잰 것이 등록한 부품이 아닌지. 가려져서 못 잰 것일 수 있으면 False다. 높이를 함께 저장하기 전에 등록한 것은 모양만 본다."""
+    if result["deg"] is not None or part["why"]:
+        return False
+    return bool(result.get("differs")) or ("top" in reg and abs(part["top"] - reg["top"]) > OTHER_TOP_MM)
 
 
 def to_pixel(scene: dict, x: float, y: float, h: float) -> tuple[int, int]:
