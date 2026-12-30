@@ -53,6 +53,7 @@ gripper_io = importlib.import_module("gripper_io")  # 여닫기는 D8 파일을 
 # 작업대에 붙인 각도기 용지에 맞춘다. 12/30 사진에서 용지의 선을 재서 구하고, 카메라가 기운 만큼(0.37°) 바로잡았다. 용지를 다시 붙이면 다시 재야 한다
 FRONT_DEG = -97.4          # 용지의 0° 화살표가 로봇 베이스 +X에서 돌아간 각도. 용지에 X+라고 적혀 있지만 사진 오른쪽(로봇 -Y 쪽)을 향해 붙어 있다. 부품 앞을 이쪽으로 놓는다
 PLACE_XY = (314.2, -22.5)  # 놓는 자리. 용지 ② 원의 가운데 (로봇 좌표 mm). rotation_check의 사진 좌표로는 (311, -7)이다
+BELT_UP_MM = 0.0           # 놓는 자리가 안 보일 때, 그 자리가 작업대보다 얼마나 높은가(컨베이어 윗면 높이). 벨트를 놓으면 자로 재서 넣는다
 SUPPLY_XY = (279.8, -211.0)  # 집는 자리. 용지 ① 원의 가운데. 여기가 아니어도 카메라에 보이면 집는다
 TARGET_DEG = {name: FRONT_DEG for name in ("hub", "motor", "stator", "eraser")}  # 놓을 때 방향 (로봇 베이스 각도). 코드 안의 각도는 모두 로봇 베이스 기준이고, 화면에는 shown으로 바꿔 보인다
 GRIP_PRESET = {"stator": 5, "hub": 6, "motor": 7, "eraser": 3}  # JRT GUI에 저장한 파지 위치 번호 (1 컵, 2 인형, 4 다 오므림)
@@ -65,6 +66,7 @@ OPEN_MM = 110.0            # 다 벌렸을 때 세 턱 안쪽 지름
 TRAVEL_MM_S, NEAR_MM_S = 60.0, 40.0  # 옮기고 올릴 때, 내려갈 때 속도. 60은 robot.json의 상한이다
 STOP_EVERY_S = 2.0         # 긴 이동을 이 시간쯤으로 나눠 보낸다. 줄이면 더 빨리 서지만 토막마다 0.3초쯤 더 걸린다
 SAFE_Z = -30.0             # 옮길 때 손가락 끝 높이 (로봇 좌표 mm)
+FIX_LIFT_MM = 15.0         # 놓은 자리에서 다시 맞출 때는 이만큼만 들고 돌린다. SAFE_Z까지 올라갔다 오지 않는다
 # ---------- 잘 안 바꾸는 값 ----------
 GRIP_DEPTH = {"eraser": 16.0, "motor": 13.0}  # 몸통 윗면에서 손가락 끝까지 내려가는 깊이. 모터는 10이면 위쪽만 물려 놓을 때 떨어졌고, 20이면 높이 10 mm인 커넥터에 걸려 5 mm 밀렸다(12/30)
 DEPTH_ELSE = 6.0           # 나머지 부품. 실제 장비에서 16은 약 1 cm 낮았다(12/29)
@@ -82,7 +84,7 @@ OK_DEG = 2.0               # 이 안이면 양품
 FIX_MAX = 2                # 다시 맞추는 최대 횟수
 CENTER_N = 5
 CENTER_WHERE = ("사진 가운데", "사진 왼쪽 위", "사진 왼쪽 아래", "사진 오른쪽 아래", "사진 오른쪽 위")  # 첫 자리는 가운데
-TURN_DEG_S = 45.0          # 직선 이동 중 가장 빨리 도는 관절의 속도 상한. 넘으면 이동을 늦춘다
+TURN_DEG_S = 60.0          # 직선 이동 중 가장 빨리 도는 관절의 속도 상한. 넘으면 이동을 늦춘다
 BEND_DEG = 10.0            # 팔꿈치나 손목이 곧게 펴진 자세에서 이만큼은 떨어져 있어야 한다
 PARTS["unknown"] = ("모르는 물건", 360.0)  # 이름을 몰라도 자리와 크기만으로 집어 바구니에 넣는다. basket.json이 있을 때만 한다
 TARGET_DEG["unknown"], CLOSE_WAIT_S["unknown"] = 0.0, 6.0
@@ -153,14 +155,25 @@ def shown(name: str, deg: float) -> float:
 def points(things: list[dict], me: dict) -> np.ndarray:
     """집을 부품이 아닌 다른 물건들의 점 (x, y, 높이). 턱이 내려갈 자리에 있는지 본다."""
     rest = [np.c_[t["px"], t["py"], t["h"]] for t in things if t is not me]
-    return np.vstack(rest) if rest else np.empty((0, 3))
+    got = np.vstack(rest) if rest else np.empty((0, 3))
+    b = BASKET["box"]
+    if b and b["height"] > 0:  # 바구니 벽은 사진 밖이라 안 보일 수 있다. 저장한 자리로 채워 손가락이 피하게 한다
+        c = basket.corners(b)
+        rim = np.vstack([c[k] + (c[(k + 1) % 4] - c[k]) * np.linspace(0, 1, 60)[:, None] for k in range(4)])
+        got = np.vstack([got, np.c_[rim, np.full(len(rim), b["height"])]])
+    return got
+
+
+def occupies(thing: dict, spot: tuple[float, float]) -> bool:
+    """이 물건이 놓는 자리를 차지하고 있는가. 바로 옆 칸의 물건은 아니다. 손가락이 그것에 닿는지는 plan_at에서 따로 본다."""
+    return math.dist((thing["x"], thing["y"]), spot) < 50 or float(np.hypot(thing["px"] - spot[0], thing["py"] - spot[1]).min()) < 40
 
 
 def look_many(eye: Eye, depth: np.ndarray, offset: tuple[float, float], refs: dict, want: str | None = None, near: tuple | None = None) -> tuple[list[dict], list[str]]:
     """사진 속 부품을 모두 알아본다. (집을 수 있는 후보들, 못 쓰는 것의 이유). want면 그 부품만, near면 그 자리에 가장 가까운 것 하나만."""
     things = eye.find(depth)
     spot = PLACE_XY[0] - offset[0], PLACE_XY[1] - offset[1]
-    if any(np.hypot(t["px"] - spot[0], t["py"] - spot[1]).min() < OPEN_MM / 2 + JAW_T + 5 for t in things):
+    if any(occupies(t, spot) for t in things):
         raise Stop("벨트에 놓을 자리가 비어 있지 않습니다. 치우고 다시 하세요.")
     look_at = [t for t in things if not basket.holds(BASKET["box"], t)]
     if near is not None:
@@ -216,7 +229,7 @@ def choose(eye: Eye, limits, shot: tuple, parts: list[dict], why: list[str], off
     print(f"\n집을 수 있는 부품이 {len(ready)}개 있습니다")
     for n, (part, job) in enumerate(ready, 1):
         print(f"  {n}번 {PARTS[part['name']][0]}: X {part['x']:.0f} Y {part['y']:.0f}, {shown(part['name'], part['deg']):.0f}°" + ("  ← 이것부터 집습니다" if n == 1 else ""))
-        at = eye.to_pixel(part["x"], part["y"], eye.table_z(part["x"], part["y"]) + part["body"])
+        at = eye.to_pixel(part["x"], part["y"], eye.under(part["x"], part["y"]) + part["body"])
         cv2.circle(out, at, 34, (40, 40, 230), -1, cv2.LINE_AA)
         cv2.putText(out, str(n), (at[0] - 17, at[1] + 18), cv2.FONT_HERSHEY_SIMPLEX, 1.7, (255, 255, 255), 5, cv2.LINE_AA)
     path = HERE / "captures" / "choose.png"
@@ -538,9 +551,11 @@ def plan_at(eye: Eye, limits, part: dict, offset: tuple[float, float], tip_up: f
     if part["name"] == "unknown":
         put = BASKET["box"]["x"], BASKET["box"]["y"]
         place = put
+    elif not part.get("reveal") and blocked(part.get("others", np.empty((0, 3))), PLACE_XY, rz_place + JAW0_DEG, radius, tip_up, 3.0):
+        raise Stop("놓는 자리 옆 칸의 물건에 손가락이 닿습니다. 그 물건부터 집거나 옮기세요.")
     pick, place = aim((gx + offset[0], gy + offset[1]), rz_pick, more), aim(place, rz_place, more)
-    z_pick = eye.table_z(part["x"], part["y"]) + tip_up
-    z_place = eye.table_z(PLACE_XY[0] - offset[0], PLACE_XY[1] - offset[1]) + tip_up + PLACE_GAP
+    z_pick = eye.under(part["x"], part["y"]) + tip_up
+    z_place = place_z(eye, offset) + tip_up + PLACE_GAP
     if SAFE_Z < max(z_pick, z_place if part["name"] != "unknown" else z_pick) + 30:
         raise Stop(f"SAFE_Z가 낮습니다. {max(z_pick, z_place) + 30:.0f} 이상으로 올리세요.")
 
@@ -555,8 +570,10 @@ def plan_at(eye: Eye, limits, part: dict, offset: tuple[float, float], tip_up: f
     def at(xy, z, rz):
         return robot_io.Pose(xy[0], xy[1], z, (rx, ry, rz))
 
+    in_place = part["name"] != "unknown" and not part.get("reveal") and math.dist(pick, place) < 15 and abs(turn) < 20  # 놓은 자리에서 조금만 다시 맞춘다
+    carry = min(SAFE_Z, max(z_pick, z_place) + FIX_LIFT_MM) if in_place else SAFE_Z
     steps = [("부품 위로", at(pick, SAFE_Z, rz_pick), TRAVEL_MM_S), ("집으러 내려가기", at(pick, z_pick, rz_pick), NEAR_MM_S), ("닫기", None, 0),
-             ("들기", at(pick, SAFE_Z, rz_pick), TRAVEL_MM_S), ("돌리면서 옮기기", at(place, SAFE_Z, rz_place), TRAVEL_MM_S),
+             ("들기", at(pick, carry, rz_pick), TRAVEL_MM_S), ("돌리면서 옮기기", at(place, carry, rz_place), TRAVEL_MM_S),
              ("놓으러 내려가기", at(place, z_place, rz_place), NEAR_MM_S), ("열기", None, 0), ("올라오기", at(place, SAFE_Z, rz_place), TRAVEL_MM_S)]
     if part["name"] == "unknown":
         steps = [("바구니로 옮기기" if n == "돌리면서 옮기기" else "바구니 위로 내려가기" if n == "놓으러 내려가기" else n, p, v) for n, p, v in steps]
@@ -576,7 +593,7 @@ def plan_at(eye: Eye, limits, part: dict, offset: tuple[float, float], tip_up: f
 def plan_over(eye: Eye, part: dict, job: dict, offset: tuple[float, float]) -> list:
     """부품 가운데 위 OVER_MM에 그리퍼 가운데를 세우는 경유점. 여닫지 않는다."""
     x, y = aim((part["x"] + offset[0], part["y"] + offset[1]), job["rz"][0])
-    low = dataclasses.replace(job["steps"][0][1], x_mm=x, y_mm=y, z_mm=eye.table_z(part["x"], part["y"]) + part["top"] + OVER_MM)
+    low = dataclasses.replace(job["steps"][0][1], x_mm=x, y_mm=y, z_mm=eye.under(part["x"], part["y"]) + part["top"] + OVER_MM)
     high = dataclasses.replace(low, z_mm=SAFE_Z)
     return [("부품 가운데 위로", high, TRAVEL_MM_S), ("2 cm 위까지 내려가기", low, NEAR_MM_S), ("올라오기", high, NEAR_MM_S)]
 
@@ -658,7 +675,7 @@ def check_arm(limits, joints, steps: list, finger_mm: float) -> list:
     return out
 
 
-robot_io.HOME_SPEED_DEG_S, robot_io.HOME_ACCEL_DEG_S2 = 20.0, 40.0  # 홈으로 돌아가는 관절 속도(°/s)와 가속도. D6의 5, 10에서 올렸다
+robot_io.HOME_SPEED_DEG_S, robot_io.HOME_ACCEL_DEG_S2 = 20.0, 60.0  # 홈으로 돌아가는 관절 속도(°/s)와 가속도. D6의 5, 10에서 올렸다
 NOW = {"name": "", "halt": False}  # 지금 다루는 부품과, 사람이 그만두었는지
 stop_asked = lambda: False  # 「정지」를 눌렀는가. screen.py가 바꿔 끼운다
 
@@ -699,6 +716,18 @@ def pieces(start, pose, speed: float, top: float = 1e9) -> list:
     return [robot_io.Pose(float(p[0]), float(p[1]), float(p[2]), (*pose.rotation_deg[:2], float(p[3]))) for p in middle if p[2] < top] + [pose]
 
 
+def close_grip(robot, gripper) -> None:
+    """닫기 신호. DO는 하나씩 켜져서, 두 개를 켜는 번호는 앞엣것만 켜진 순간이 0.4초쯤 있다.
+
+    파지 5번(고정자)은 입력 2와 3인데 2부터 켜면 그 순간이 「대기 2」라서 안 닫힐 수 있다(12/30, 내려갔다가 그냥 올라왔다). 닫는 쪽인 3부터 켠다."""
+    if getattr(gripper, "_grip", None) == gripper_io.GRIP_SIGNALS[5] and gripper._now != list(gripper._grip):
+        gripper._send((0, 0, 1, 0))
+        robot.set_do(gripper._dos[1], 1)
+        gripper._now[1] = 1
+    else:
+        gripper.grip()
+
+
 def run(robot, limits, gripper, steps: list, real: bool, ask, world=None, ask_at: int = 1) -> bool:
     """끝까지 하면 True. 사람이 높이나 턱 방향이 다르다고 하면 내려가지 않고 False.
 
@@ -730,7 +759,7 @@ def run(robot, limits, gripper, steps: list, real: bool, ask, world=None, ask_at
                 continue
             close = name == "닫기"
             holding = True  # 신호를 보내다 멈춰도 잡고 있다고 본다
-            (gripper.grip if close else gripper.release)()
+            (close_grip(robot, gripper) if close else gripper.release())
             if real:
                 time.sleep(CLOSE_WAIT_S.get(NOW["name"], CLOSE_WAIT_ELSE) if close else OPEN_WAIT_S[0])
                 if not close:  # 열기 신호를 놓친 적이 있다(12/29). 한 번 더 껐다 켠다. 이미 열렸으면 움직이지 않는다
@@ -756,6 +785,35 @@ def run(robot, limits, gripper, steps: list, real: bool, ask, world=None, ask_at
 
 
 # ===== 6. 확인 (check) =====
+
+def place_seen(eye: Eye) -> bool:
+    """놓는 자리에 놓인 부품이 사진에 다 보이는가."""
+    z = eye.floor_z(*PLACE_XY)
+    for k in range(12):
+        x, y = PLACE_XY[0] + 30 * math.cos(k * math.pi / 6), PLACE_XY[1] + 30 * math.sin(k * math.pi / 6)
+        for up in (0, 35):
+            u, v = eye.to_pixel(x, y, z + up)
+            if not (4 <= u < eye.blind.shape[1] - 4 and 4 <= v < eye.blind.shape[0] - 4) or eye.blind[int(v), int(u)]:
+                return False
+    return True
+
+
+def place_z(eye: Eye, offset: tuple[float, float]) -> float:
+    """놓는 자리의 높이. 안 보이면 작업대 면에 BELT_UP_MM을 더한다."""
+    x, y = PLACE_XY[0] - offset[0], PLACE_XY[1] - offset[1]
+    return eye.table_z(x, y) if place_seen(eye) else eye.floor_z(x, y) + BELT_UP_MM
+
+
+def save_unseen(shot: tuple | None, eye: Eye, part: dict, real: bool) -> str:
+    """놓은 자리가 안 보일 때. 집은 자리가 비었는지만 본다. 놓은 각도는 재지 못한다."""
+    t = part["thing"]
+    left = shot is None or any(math.dist((q["x"], q["y"]), (t["x"], t["y"])) < 40 for q in eye.find(shot[1]))
+    result = "못 집음" if left else ""
+    if real:
+        keep_shot(shot, part["name"], "missed" if left else "gone")
+    print(f"\n확인: {'부품이 그 자리에 그대로 있습니다. 못 집었습니다' if left else '집은 자리가 비었습니다. 놓은 각도는 카메라에 안 보여 재지 않습니다'}")
+    return result
+
 
 def check_placed(eye: Eye, name: str, depth: np.ndarray, offset: tuple[float, float], refs: dict | None = None) -> dict:
     """놓은 자리의 부품을 다시 재서 목표와 몇 도, 몇 mm 다른지. 못 재면 이유만 돌려준다."""
@@ -882,7 +940,7 @@ def cross(image: np.ndarray, at: tuple[int, int], bgr: tuple = (40, 40, 230)) ->
 
 def save_photo(color: np.ndarray, eye: Eye, part: dict, job: dict) -> Path:
     """부품 방향(빨강), 목표 방향(흰색), 턱 자리(노랑)를 그린다."""
-    out, z = color.copy(), eye.table_z(part["x"], part["y"]) + part["body"]
+    out, z = color.copy(), eye.under(part["x"], part["y"]) + part["body"]
 
     def px(x, y):
         return eye.to_pixel(x, y, z)
@@ -936,6 +994,10 @@ def main() -> None:
         LEARNED.clear()
         LEARNED.update(json.loads(keep.read_text(encoding="utf-8")) if keep.exists() and "center" not in args else {})
     eye = Eye(CODE, fix)
+    blind = "check" in args and not place_seen(eye)
+    if blind:
+        args.remove("check")
+        print("놓는 자리가 카메라에 안 보입니다. 좌표로 놓고, 놓은 뒤 각도는 재지 않습니다")
     BASKET.update(box=basket.load() if auto else None, missed=[], turned=[])
     if BASKET["box"]:
         GRIP_PRESET["unknown"] = BASKET["box"]["preset"]
@@ -997,6 +1059,8 @@ def main() -> None:
             NOW["name"], NOW["halt"] = name, False
             if real and eye.lean > 0.2:
                 print(f"카메라가 처음보다 {eye.lean:.1f}° 기울어 있어 그만큼 고쳐 계산합니다")
+            if eye.tray_mm:
+                print(f"트레이 두께 {eye.tray_mm:.1f} mm를 재서 뺐습니다")
             if real and not over:
                 keep_shot(shot, name, "before")
             photo = save_photo(shot[0], eye, part, job)
@@ -1046,7 +1110,7 @@ def main() -> None:
                 if NOW["halt"] and input("\n끝났습니다. 그만뒀습니다. 다시 하려면 Enter, 끝내려면 q > ").strip().lower() == "q":
                     break
                 continue
-            again = not center and not is_round(part)
+            again = not center and not is_round(part) and "check" not in args  # 놓은 뒤 확인하고 다시 맞추므로, 미리 물었다 놓고 홈까지 다녀오지 않는다
             if again and "twice" not in args:
                 print("  둥글지 않은 부품이라 한 번 물었다 놓고 다시 찍은 뒤 집습니다")
             if again or ("twice" in args and not center):
@@ -1155,6 +1219,8 @@ def main() -> None:
                         break
                 if quit_now:
                     break
+            if blind and not center:
+                save_unseen(scene.capture(camera) if real else world.shoot(), eye, part, real)
             if not real:
                 o = min(world.items, key=lambda q: math.dist((q["x"], q["y"]), PLACE_XY))
                 print(f"\n연습 결과: 목표와 {abs(turn_deg(o['deg'], TARGET_DEG[name], PARTS[name][1])):.2f}° 차이로 놓였습니다.")

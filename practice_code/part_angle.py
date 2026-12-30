@@ -29,6 +29,9 @@ AREA_MIN_PX = 1500   # 이보다 작은 덩어리는 잡음으로 본다
 CHIP_PX = 12         # 큰 물건에서 이 안에 붙은 작은 조각은 옆면의 잡음으로 본다
 EDGE_PX = 3          # 깊이가 안 나오는 곳(사진 끝, 그리퍼 자리)에서 이보다 가까우면 잘린 것으로 본다
 FLOOR_TOL_MM = 4.0   # 지금 사진의 빈 곳이 빈 작업대 사진과 이보다 다르면 멈춘다
+TRAY_BOX = (283.0, -209.4, 90.0, -97.4)  # 트레이가 놓이는 자리: 가운데 X, Y, 한 변의 절반(mm), 돌아간 각도. 트레이를 옮기면 고친다
+TRAY_MM = (1.2, 6.0)       # 넓은 면이 작업대보다 이만큼 높으면 납작한 트레이로 본다
+TRAY_MIN_PX = 60000        # 트레이로 볼 가장 작은 넓이
 CHIP_MIN_PX = 200         # 이보다 작은 조각은 잡음이다
 LEAN_MAX_DEG = 1.0          # 카메라가 이보다 기울었으면 되돌리지 않고 멈춘다
 
@@ -52,6 +55,7 @@ class Eye(vision.Camera):
             self.t = back @ self.t
         self.t0 = self.t.copy()  # 빈 작업대를 찍었을 때의 카메라 자세
         self.plane = None        # 작업대 면. floor_z가 처음 부를 때 구한다
+        self.tray, self.tray_mm = None, 0.0  # 납작한 트레이의 자리와 두께. 사진마다 다시 잰다
         self.lean = 0.0          # 지금 카메라가 그때보다 기운 각도(°)
         self.floor = vision.read_depth(code / "D5" / "captures" / "floor_depth.tiff").astype(float)
         self.floor[~(self.floor > 0)] = np.nan
@@ -78,11 +82,13 @@ class Eye(vision.Camera):
             size = math.sqrt(a * a + b * b + 1)
             return np.array([a, b, -1]) / size, float(c / size)
 
+        use = self.off_tray(u, v, rise[v, u])
+        keep = use
         for _ in range(4):
             (n1, d1), (n0, d0) = plane(now[keep]), plane(was[keep])
             turn = cv2.Rodrigues(np.cross(n1, n0))[0]
             off = (now @ turn.T + n0 * (d1 - d0) - was) @ n0
-            keep = np.abs(off) < 1.2
+            keep = use & (np.abs(off) < 1.2)
             if keep.sum() < 10000:
                 return rise
         lean = math.degrees(math.asin(min(1.0, float(np.linalg.norm(np.cross(n1, n0))))))
@@ -102,6 +108,50 @@ class Eye(vision.Camera):
             raise CannotMeasure(f"X {x:.0f} Y {y:.0f}은 빈 작업대 사진에 안 보이는 자리입니다. 카메라에 보이는 자리로 옮기세요.")
         return float(np.median(self.fz[near]))
 
+    def off_tray(self, u: np.ndarray, v: np.ndarray, high: np.ndarray) -> np.ndarray:
+        """기울기를 잴 때 쓸 점들. 트레이 자리(TRAY_BOX)가 둘레보다 솟아 있으면 트레이가 깔린 것이니 그 자리를 빼고 작업대만 쓴다. 아니면 전부."""
+        x0, y0, half, deg = TRAY_BOX
+        c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+        dx, dy = self.fx[v, u] - x0, self.fy[v, u] - y0
+        inside = (np.abs(c * dx + s * dy) < half + 12) & (np.abs(-s * dx + c * dy) < half + 12)
+        if (~inside).sum() < 30000 or inside.sum() < 5000:
+            return np.ones(len(u), bool)
+        p, use = np.c_[u / 640, v / 640, np.ones(len(u))], ~inside
+        for _ in range(4):  # 트레이 바깥 작업대의 면
+            m = np.linalg.lstsq(p[use], high[use], rcond=None)[0]
+            use = ~inside & (np.abs(high - p @ m) < 1.0)
+        return ~inside if np.median((high - p @ m)[inside]) > TRAY_MM[0] else np.ones(len(u), bool)
+
+    def find_tray(self, rise: np.ndarray) -> np.ndarray:
+        """물건 밑에 깔린 납작한 트레이를 찾아 두께(self.tray_mm)와 자리(self.tray)를 적고, 그 두께를 뺀 높이를 돌려준다. 미리 재 두지 않는다."""
+        self.tray, self.tray_mm = None, 0.0
+        flat = ((rise > TRAY_MM[0]) & (rise < TRAY_MM[1])).astype(np.uint8)
+        flat = cv2.morphologyEx(cv2.morphologyEx(flat, cv2.MORPH_OPEN, np.ones((9, 9), np.uint8)), cv2.MORPH_CLOSE, np.ones((41, 41), np.uint8))  # 칸막이로 끊긴 칸들을 잇는다
+        _, labels, stats, _ = cv2.connectedComponentsWithStats(flat)
+        if len(stats) < 2 or stats[1:, 4].max() < TRAY_MIN_PX:
+            return rise
+        big = labels == 1 + int(np.argmax(stats[1:, 4]))
+        edge = cv2.convexHull(np.argwhere(big)[:, ::-1].astype(np.int32))
+        area = np.zeros(rise.shape, np.uint8)
+        cv2.fillConvexPoly(area, edge, 1)
+        area = cv2.dilate(area, np.ones((31, 31), np.uint8))  # 맨 바깥 테두리까지 트레이로 친다
+        self.tray, self.tray_mm = area > 0, float(np.median(rise[big & (rise > TRAY_MM[0]) & (rise < TRAY_MM[1])]))
+        return np.where(self.tray, rise - self.tray_mm, rise)
+
+    def lift(self, x: float, y: float) -> float:
+        """(x, y)에 깔린 트레이의 두께. 없으면 0."""
+        if self.tray is None:
+            return 0.0
+        u, v = self.to_pixel(x, y, self.floor_z(x, y))
+        return self.tray_mm if 0 <= u < self.tray.shape[1] and 0 <= v < self.tray.shape[0] and self.tray[int(v), int(u)] else 0.0
+
+    def under(self, x: float, y: float) -> float:
+        """물건 아래 바닥 높이. 사진 끝에 걸친 물건은 가운데가 사진 밖일 수 있다. 그때는 평평한 면으로 본다."""
+        try:
+            return self.table_z(x, y) + self.lift(x, y)
+        except CannotMeasure:
+            return self.floor_z(x, y) + self.lift(x, y)
+
     def floor_z(self, x: float, y: float) -> float:
         """작업대를 평평한 면으로 보고 구한 높이. 빈 작업대 사진에 안 보이던 자리(그리퍼 그림자)에도 쓴다."""
         if self.plane is None:
@@ -120,6 +170,7 @@ class Eye(vision.Camera):
         off = float(np.nanmedian(rise[np.abs(rise) < 80]))
         if abs(off) > FLOOR_TOL_MM:
             raise CannotMeasure(f"빈 작업대 사진과 지금 작업대 높이가 {abs(off):.0f} mm 다릅니다. 촬영 자세에서 작업대를 비우고 code/D5의 python 1_capture_scene.py new로 다시 찍으세요.")
+        rise = self.find_tray(rise)
         up = cv2.morphologyEx((np.nan_to_num(rise) > RISE_MM).astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
         n, labels, stats, _ = cv2.connectedComponentsWithStats(up)
         # 검고 번들거리는 옆면은 깊이가 튀어 몸통에서 떨어진 조각으로 보인다. 큰 물건 바로 옆의 작은 조각은 다른 물건으로 세지 않는다
@@ -143,10 +194,10 @@ class Eye(vision.Camera):
             on = (labels == i) & np.isfinite(z)
             px, py, pz = x[on], y[on], z[on]
             cx, cy = float((px.min() + px.max()) / 2), float((py.min() + py.max()) / 2)
-            if np.median(pz) - self.table_z(cx, cy) > GRIPPER_MM:
+            if np.median(pz) - self.under(cx, cy) > GRIPPER_MM:
                 continue  # 사진 아래쪽에 찍히는 우리 그리퍼다
             near = np.isfinite(z) & (np.abs(x - cx) < 60) & (np.abs(y - cy) < 60) & (~lost | on)  # 바닥까지 포함한 둘레의 모든 점. 가려서 안 보인 곳을 아는 데 쓴다
-            things.append({"x": cx, "y": cy, "px": px, "py": py, "ax": x[near], "ay": y[near], "at": np.nonzero(on), "h": pz - self.table_z(cx, cy),
+            things.append({"x": cx, "y": cy, "px": px, "py": py, "ax": x[near], "ay": y[near], "at": np.nonzero(on), "h": pz - self.under(cx, cy),
                            "edge": bool((self.blind & (labels == i)).any())})
         return things
 

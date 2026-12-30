@@ -38,6 +38,7 @@ PORT = 8770 if REAL else 8771  # 주소가 달라 연습 기록과 실제 기록
 QUIET_S = 1.0                  # 화면이 이만큼 가만히 있으면 3D로 한 번 찍어 잰다. 3D는 번쩍이고 느려서 무언가 바뀌었을 때만 찍는다
 LOOK_AGAIN_S = 6.0             # 화면이 계속 흔들려도 이 간격으로는 잰다
 STILL_MM = 4.0                 # 연속으로 할 때, 물건들이 이보다 덜 움직였으면 손을 다 뺀 것으로 본다
+BELT_CLEARS = False            # 놓는 자리가 카메라에 안 보일 때, 컨베이어가 놓은 부품을 스스로 치우는가. False면 하나 놓을 때마다 사람이 치우고 눌러야 이어서 한다
 COUNT_S = 3                    # 연속으로 할 때, 움직이기 전에 세는 초
 LOG_MAX = 5000                 # 화면에서 볼 수 있는 로그 줄 수. 더 오래된 것은 파일에 있다
 LOG_DIR = Path(__file__).resolve().parent / "captures" / "log"
@@ -73,6 +74,7 @@ class Screen:
         self.quitting = False                # 검은 창에서 Ctrl+C를 눌렀다. 지금 동작까지 하고 끈다
         self.robot = False                   # 로봇 브리지가 이어져 있는가
         self.seen_at = 0.0                   # 카메라가 마지막으로 사진을 보낸 시각
+        self.piled = False  # 안 보이는 놓는 자리에 부품이 있을 수 있다
         self.gray, self.moved_at, self.dirty = None, 0.0, True  # 바로 앞 작은 사진, 마지막으로 무언가 움직인 시각, 3D로 다시 재야 하는가
         self.step, self.lines, self.why = "", [], ""
         self.log: list[dict] = []            # 화면에 보여 줄 로그 전부. n은 번호, t는 시각, k는 종류, x는 글
@@ -187,8 +189,8 @@ class Screen:
                 if np.median(t["h"]) > 150 or basket.holds(P.BASKET["box"], t):  # 사진에 찍힌 그리퍼, 바구니
                     continue
                 spots.append((t["x"], t["y"]))
-                clear = clear and np.hypot(t["px"] - P.PLACE_XY[0], t["py"] - P.PLACE_XY[1]).min() > P.OPEN_MM / 2 + P.JAW_T + 5
-                at = self.eye.to_pixel(t["x"], t["y"], self.eye.table_z(t["x"], t["y"]) + 30)
+                clear = clear and not P.occupies(t, P.PLACE_XY)
+                at = self.eye.to_pixel(t["x"], t["y"], self.eye.under(t["x"], t["y"]) + 30)
                 try:
                     part = P.look_auto(self.eye, t, self.refs)
                 except P.Hidden as e:
@@ -198,14 +200,14 @@ class Screen:
                     try:
                         P.unknown_part(t)
                         cx, cy = P.weight_center(t)
-                        marks.append({"ok": True, "at": self.eye.to_pixel(cx, cy, self.eye.table_z(cx, cy) + P.heights(t["h"])[0]), "text": "모르는 물건 → 바구니"})
+                        marks.append({"ok": True, "at": self.eye.to_pixel(cx, cy, self.eye.under(cx, cy) + P.heights(t["h"])[0]), "text": "모르는 물건 → 바구니"})
                     except P.Stop:
                         marks.append({"ok": False, "at": at, "text": "모르는 물건"})
                     continue
                 except (P.Stop, P.CannotMeasure):
                     marks.append({"ok": False, "at": at, "text": "끝에 걸림, 가운데로" if t["edge"] else "잴 수 없음"})
                     continue
-                a, z = math.radians(part["deg"]), self.eye.table_z(part["x"], part["y"]) + part["body"]
+                a, z = math.radians(part["deg"]), self.eye.under(part["x"], part["y"]) + part["body"]
                 marks.append({"ok": True, "at": self.eye.to_pixel(part["x"], part["y"], z), "tip": self.eye.to_pixel(part["x"] + 38 * math.cos(a), part["y"] + 38 * math.sin(a), z),
                               "text": f"{KO.get(part['name'], part['name'])} {P.shown(part['name'], part['deg']):.0f}°"})
         except P.CannotMeasure:
@@ -228,7 +230,7 @@ class Screen:
         self.stuck = self.stuck + 1 if kind == "fix" else 0
         if self.quitting and kind != "height":
             return "q"
-        if kind in ("next", "fix") and self.auto_next and self.go_on():
+        if kind in ("next", "fix") and self.auto_next and (not self.piled or BELT_CLEARS) and self.go_on():
             return ""
         with self.lock:
             if kind == "again" and not self.stopping or kind == "ready" and self.auto_next and not self.stopping:
@@ -240,6 +242,8 @@ class Screen:
             while self.answer is None and not self.quitting:
                 self.lock.wait()
             yes = self.answer == "yes"
+            if yes and kind == "next":
+                self.piled = False  # 치웠다고 확인받았다
             self.ask, self.phase, self.step, self.why = None, "run", "", ""
             if kind in ("ready", "next", "fix"):
                 self.t0 = time.time() if kind == "ready" else 0.0
@@ -291,6 +295,12 @@ class Screen:
             if now and now.get("odd"):  # 바구니로 치운 모르는 물건
                 self.results.append({"id": int(time.time() * 1000), "result": "odd", "sec": max(1, round(time.time() - (t0 or time.time()))), "kind": "nw", "name": "모르는 물건", "score": round(1 - now["cost"], 2), "a": 0, "target": 0, "tol": P.OK_DEG,
                                      "errs": [0], "signed": None, "tries": 0, "turn": 0, "mm": None, "why": now["odd"], "real": REAL, "before": now["before"], "after": now["after"]})
+                return
+            if now and now.get("blind"):  # 놓은 자리가 안 보여 각도를 못 잰 것
+                name = now["name"]
+                self.results.append({"id": int(time.time() * 1000), "result": "bad" if now["blind"] == "못 집음" else "done", "sec": max(1, round(time.time() - (t0 or time.time()))), "kind": KIND.get(name, "nw"), "name": KO.get(name, name),
+                                     "score": round(1 - now["cost"], 2), "a": round(P.shown(name, now["deg"]), 1), "target": round(P.shown(name, P.TARGET_DEG[name]), 1), "tol": P.OK_DEG, "errs": [0], "signed": None, "tries": 0,
+                                     "turn": round(now["turn"], 1), "mm": None, "why": now["blind"], "real": REAL, "before": now["before"], "after": now["after"]})
                 return
             if not now or not now["checks"]:
                 return
@@ -530,7 +540,22 @@ def connect_hooks() -> None:
                 S.part["why"] = result
         return result
 
-    P.save_basket = basketed
+    save_unseen = P.save_unseen
+
+    def unseen(shot, *a):
+        result = save_unseen(shot, *a)
+        if shot is not None:
+            S.put("placed", shot[0])
+        with S.lock:
+            S.piled = not result  # 놓은 부품이 그 자리에 있다. 안 보이므로 치웠는지 사람에게 묻는다
+            if S.now:
+                S.now["blind"] = result or "각도 안 잼"
+                S.now["after"] = keep(shot[0], "after") if shot is not None else ""
+            if S.part:
+                S.part["why"] = result or "카메라 밖에 놓아서 각도는 안 쟀어요"
+        return result
+
+    P.save_basket, P.save_unseen = basketed, unseen
     P.Eye, P.open_camera, P.save_photo, P.save_check = eye, camera, photo, check
     sim.World = P.sim.World = KeepWorld
 
@@ -580,7 +605,7 @@ class Handler(BaseHTTPRequestHandler):
             after = int(after) if after.isdigit() else 0
             with S.lock:
                 return self.answer({"boot": BOOT, "last": S.log_n, "rows": [q for q in S.log if q["n"] > after]})
-        if path == "/live":
+        if path == "/live.jpg":
             return self.live()
         if path in ("/photo/pick", "/photo/placed") and path[7:] in S.jpeg:
             return self.send(200, "image/jpeg", S.jpeg[path[7:]])
@@ -589,25 +614,21 @@ class Handler(BaseHTTPRequestHandler):
         self.answer({"ok": False}, 404)
 
     def live(self) -> None:
-        """사진을 이어 보내는 스트림(MJPEG). <img>에 그대로 넣으면 영상처럼 보인다."""
+        """실시간 사진 한 장. after와 같은 장이면 새 사진을 1초까지 기다린다. 영상처럼 이어 보내면 탭마다 연결을 하나씩 붙잡아 화면이 멎었다(12/30)."""
+        after = parse_qs(urlparse(self.path).query).get("after", ["0"])[0]
+        with S.lock:
+            S.lock.wait_for(lambda: str(S.live_id) != after, timeout=1)
+            n, data = S.live_id, S.live_frame
+        if not data or str(n) == after:
+            self.send_response(204)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
         self.send_response(200)
-        self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=f")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Connection", "close")
+        for k, v in (("Content-Type", "image/jpeg"), ("Cache-Control", "no-store"), ("X-Frame", str(n)), ("Content-Length", str(len(data)))):
+            self.send_header(k, v)
         self.end_headers()
-        self.close_connection = True
-        seen = 0
-        try:
-            while True:
-                with S.lock:
-                    S.lock.wait_for(lambda: S.live_id != seen, timeout=5)
-                    seen, data = S.live_id, S.live_frame
-                if data:
-                    self.wfile.write(b"--f\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(data)).encode() + b"\r\n\r\n" + data + b"\r\n")
-                else:
-                    time.sleep(0.3)
-        except OSError:
-            pass  # 화면을 닫았다
+        self.wfile.write(data)
 
     def do_POST(self) -> None:
         length = int(self.headers.get("Content-Length") or 0)
