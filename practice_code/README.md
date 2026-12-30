@@ -58,7 +58,7 @@ python screen.py real     # 실제 카메라와 로봇
 이동 중에는 이 프로그램으로 멈출 수 없다. **한 사람은 비상정지 버튼 옆에 있는다.**
 
 1. 로봇을 홈 자세로 보낸다.
-2. 작업대를 비우고 `code/D5`에서 `python 1_capture_scene.py new`로 빈 작업대를 찍는다. 작업대나 홈 자세가 바뀌었을 때만 다시 한다.
+2. 작업대를 비우고 `team-robot-lab/code/D5`에서 `python 1_capture_scene.py new`로 빈 작업대를 찍는다. 작업대나 홈 자세가 바뀌었을 때만 다시 한다.
 3. 부품을 놓는다. 여러 개면 가운데끼리 85 mm 넘게 띄운다. 집기 쉬운 것부터 스스로 골라 하나씩 집고, 모르는 물건이나 손가락이 들어갈 자리가 없는 것은 건너뛴다. 놓을 자리(X 282.5, Y -10) 둘레 7 cm는 비운다.
 4. 위 명령을 실행하고, 펜던트에서 `hcr_bridge.script`를 켠다.
 5. 화면의 사진에서 부품 이름, 빨간 화살표(부품 방향), 노란 네모(손가락 자리)를 보고 Enter를 누른다. Enter가 아닌 것을 누르면 움직이지 않는다.
@@ -128,6 +128,6 @@ python screen.py real     # 실제 카메라와 로봇
 | `sim.py` | 연습용 가짜 작업대 |
 | `vision.py` | 원 맞추기 같은 계산. 다른 파일이 불러 쓴다 |
 
-이 저장소(`part_alignment`)와 수업 저장소(`team-robot-lab`)를 **같은 폴더 안에 나란히** 두고, `part_alignment/code`에서 실행한다. 로봇, 그리퍼, 카메라 파일은 `team-robot-lab/code`의 D3, D5, D6, D8을 불러 쓰므로 **이 폴더만으로는 실행되지 않는다.**
+이 저장소(`part_alignment`)와 수업 저장소(`team-robot-lab`)를 **같은 폴더 안에 나란히** 두고, `part_alignment/practice_code`에서 실행한다. 로봇, 그리퍼, 카메라 파일은 `team-robot-lab/code`의 D3, D5, D6, D8을 불러 쓰므로 **이 폴더만으로는 실행되지 않는다.**
 
 `align.py`, `line_up.py`, `align_db.py`, `settings.json`은 전에 만든 것이다. 배선 순서와 그리퍼 길이, 보정값이 반영되지 않았으니 **실제 로봇에서 실행하지 않는다.**
