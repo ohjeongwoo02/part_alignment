@@ -5,7 +5,7 @@
       --port 8765                   다른 포트로 연다
       --no-browser                  브라우저를 자동으로 열지 않는다
 - 이 컴퓨터(127.0.0.1)에서만 열린다. 화면은 app/ 폴더, API는 /api/ 아래다
-- 로봇은 화면의 「정렬 시작」과 「촬영 대기 자세로 보내기」에서만 움직인다
+- 로봇은 화면의 「정렬 시작」, 「촬영 대기 자세로 보내기」, 자리 티칭의 「로봇 연결하고 시작」과 그 뒤의 키보드에서만 움직인다
 - 한 번에 한 요청만 실행한다. 실행 중 다른 요청은 「실행 중」으로 거절한다
 각도 계산은 tray_angle.py, 로봇 이동은 tray_run.py가 한다.
 """
@@ -25,6 +25,7 @@ from urllib.parse import urlparse
 import numpy as np
 
 import pick_engine
+import teach_jog
 import tray_run
 
 HERE = Path(__file__).resolve().parent
@@ -67,10 +68,11 @@ class App:
         self.lock = threading.Lock()
         self.run_all = _load(self.root / "gripper" / "2_run_all.py", "_main_app_run_all")
         self.tray = tray_run.Tray(self)
+        self.jog = teach_jog.Jog(self)
 
     def _robot(self):
         robot_io = pick_engine.load_robot_io(self.root)
-        return robot_io, robot_io.load_limits(self.root / "robot" / "robot.json")
+        return robot_io, tray_run.load_limits(self, robot_io)
 
     def _wait_pose_problem(self) -> str:
         """실제 장비: 촬영 대기 자세(home_joints_deg)에서 벗어나 있으면 이유 한 줄. 상태 포트만 읽고 움직이지 않는다."""
@@ -86,6 +88,14 @@ class App:
         return f"로봇이 촬영 대기 자세가 아닙니다(관절 차이 최대 {diff:.1f}°, 허용 {robot_io.HOME_TOL_DEG}°). 「촬영 대기 자세로 보내기」를 누르세요."
 
     def _camera(self) -> tuple[dict, np.ndarray]:
+        """(내부 값, 사진 찍는 자세의 카메라 → 사진 좌표). 교시한 「잡을 자세」가 있으면 그 자세의 것이다."""
+        if tray_run.taught(self) is None:
+            return self._camera_file()
+        w = self.tray._tools()
+        home = w["saved_home"]  # 저장한 값끼리 쓰므로 펜던트 TCP가 바뀌어도 같다
+        return w["k"], self.tray._camera_at(w | {"limits": self._robot()[1]}, home, self._robot()[1].home_joints_deg)
+
+    def _camera_file(self) -> tuple[dict, np.ndarray]:
         to_base = _load(self.root / "robot" / "2_to_base.py", "to_base_spots")
         return to_base.load_intrinsics(self.root / "robot" / "intrinsics.json"), to_base.load_extrinsic(self.root / "robot" / "T_base_cam.json")[0]
 
@@ -93,12 +103,18 @@ class App:
         _confirmed(body)
         return self.tray.run(body)
 
+    def teach_open(self, body: dict) -> dict:
+        _confirmed(body)
+        return self.jog.open(body)
+
     def go_home(self, body: dict) -> dict:
         _confirmed(body)
         robot_io, limits = self._robot()
         robot = robot_io.connect(self.real, limits)
         try:
-            robot_io.move_home(robot, limits)
+            if self.real and (why := self.tray.home_problem(robot.joints_deg())):
+                raise robot_io.SafetyError(f"{why}. 펜던트로 그리퍼를 로봇 앞쪽으로 옮긴 뒤 다시 누르세요.")
+            robot_io.move_home(robot, limits, xy_free=True)  # 놓을 곳은 robot.json의 X, Y 작업 범위 밖일 수 있다
         except robot_io.SafetyError as e:
             raise Reply(f"촬영 대기 자세로 가지 못했습니다: {e}") from None
         finally:
@@ -109,13 +125,15 @@ class App:
         return self.root / "main" / "captures" / f"{name}.png" if name in ("tray", "tray_map", "tray_after") else None
 
 
-GET_ROUTES = {"/api/tray": lambda app, body: app.tray.state(body), "/api/tray/cloud": lambda app, body: app.tray.cloud(body)}
+GET_ROUTES = {"/api/tray": lambda app, body: app.tray.state(body), "/api/tray/cloud": lambda app, body: app.tray.cloud(body), "/api/teach": lambda app, body: app.jog.state(body)}
 POST_ROUTES = {
     "/api/home/go": App.go_home, "/api/tray/run": App.tray_run,
     "/api/tray/shoot": lambda app, body: app.tray.shoot(body), "/api/tray/pick": lambda app, body: app.tray.pick(body), "/api/tray/save": lambda app, body: app.tray.save(body),
     "/api/tray/load": lambda app, body: app.tray.load(body), "/api/tray/place": lambda app, body: app.tray.set_place(body), "/api/tray/here": lambda app, body: app.tray.here(body),
     "/api/tray/clear": lambda app, body: app.tray.clear_slots(body), "/api/tray/plan": lambda app, body: app.tray.plan(body),
+    "/api/teach/open": App.teach_open, "/api/teach/move": lambda app, body: app.jog.move(body), "/api/teach/close": lambda app, body: app.jog.close(body),
 }
+ALONE = ("/api/home/go", "/api/tray/run", "/api/tray/shoot")  # 카메라나 로봇을 쓰므로 자리 티칭과 함께 할 수 없다
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -213,7 +231,8 @@ class Handler(SimpleHTTPRequestHandler):
         if not (self._local_host() and self._same_origin() and json_type):
             self._send(403, {"ok": False, "reason": "이 앱 화면에서 보낸 요청만 받습니다."})
             return
-        func = POST_ROUTES.get(urlparse(self.path).path)
+        path = urlparse(self.path).path
+        func = POST_ROUTES.get(path)
         if func is None:
             self._send(404, {"ok": False, "reason": "없는 주소입니다."})
             return
@@ -221,12 +240,17 @@ class Handler(SimpleHTTPRequestHandler):
         if body is None:
             self._send(400, {"ok": False, "reason": "요청 내용이 JSON 객체가 아닙니다."})
             return
+        if path in ALONE and self.app.jog.robot is not None:
+            self._send(200, {"ok": False, "reason": "자리 티칭이 카메라와 로봇을 쓰고 있습니다. 티칭 창에서 「끝내기」를 누른 뒤 다시 하세요."})
+            return
         self._call(func, body, locked=True)
 
 
 def make_server(app: App, port: int = PORT) -> ThreadingHTTPServer:
     handler = type("BoundHandler", (Handler,), {"app": app})
-    return ThreadingHTTPServer((HOST, port), handler)
+    server = ThreadingHTTPServer((HOST, port), handler)
+    server.app = app
+    return server
 
 
 def main() -> None:
@@ -245,6 +269,7 @@ def main() -> None:
     except KeyboardInterrupt:
         print("앱을 끝냈습니다.")
     finally:
+        server.app.jog.close()
         server.server_close()
 
 
