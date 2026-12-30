@@ -31,6 +31,7 @@ import numpy as np
 
 import angle_check
 import grip_touch
+import history
 import pick_engine
 import tray_angle
 
@@ -48,11 +49,11 @@ SETTLE_MM = 1.0  # 놓을 때 집은 높이보다 이만큼 위에서 놓는다(
 # 놓는 위치 2×3칸. x, y는 첫 칸, step은 칸 간격, dz는 부품을 찍은 작업대보다 얼마나 높은지,
 # preset은 JRT 파지 번호(고정자 5, 올덤 6, 스텝모터 7), tip은 집을 때 작업대에서 손가락 끝까지의 높이, count는 놓을 칸 수(1이면 한 개만 옮기는 시험)다.
 # 기본 자리는 촬영 대기 자세의 사진에 보여서, 놓은 뒤 다시 찍으면 놓인 각도를 잴 수 있다. 실제 작업대에서 비어 있는지는 확인하지 않았다
-# pick_*은 부품을 찾는 정사각형의 가운데와 한 변이고 한 변이 0이면 자동으로 정한다. other가 1이면 등록한 부품이 아닌 것을 other_x, other_y에 놓는다. other_dz는 그곳(통이면 테두리)이 작업대보다 얼마나 높은지다
-PLACE = {"count": 1, "x": 300.0, "y": -20.0, "step": 100.0, "dz": 0.0, "preset": 6, "tip": 15.0, "pick_x": 300.0, "pick_y": -170.0, "pick_size": 0.0, "other": 0, "other_x": 180.0, "other_y": 20.0, "other_dz": 0.0}
-PLACE_RANGE = {"count": (1, 6), "x": (-650, 650), "y": (-650, 650), "step": (100, 150), "dz": (-10, 60), "preset": (1, 10), "tip": (0, 60), "pick_x": (100, 450), "pick_y": (-350, 400), "pick_size": (0, 300), "other": (0, 1), "other_x": (-650, 650), "other_y": (-650, 650), "other_dz": (-10, 60)}  # tip 0은 자동(몸통 높이의 절반)
+# pick_*은 부품을 찾는 정사각형의 가운데와 한 변이고 한 변이 0이면 자동으로 정한다. other가 1이면 등록한 부품이 아닌 것을 other_x, other_y에 놓는다. other_dz는 그곳(통이면 테두리)이 작업대보다 얼마나 높은지다. tol은 양품으로 볼 각도 차이(°)다
+PLACE = {"count": 1, "x": 300.0, "y": -20.0, "step": 100.0, "dz": 0.0, "preset": 6, "tip": 15.0, "pick_x": 300.0, "pick_y": -170.0, "pick_size": 0.0, "other": 0, "other_x": 180.0, "other_y": 20.0, "other_dz": 0.0, "tol": 2.0}
+PLACE_RANGE = {"count": (1, 6), "x": (-650, 650), "y": (-650, 650), "step": (100, 150), "dz": (-10, 60), "preset": (1, 10), "tip": (0, 60), "pick_x": (100, 450), "pick_y": (-350, 400), "pick_size": (0, 300), "other": (0, 1), "other_x": (-650, 650), "other_y": (-650, 650), "other_dz": (-10, 60), "tol": (0.5, 10)}  # tip 0은 자동(몸통 높이의 절반)
 PLACE_LABEL = {"count": "칸 수", "x": "1번 칸 X", "y": "1번 칸 Y", "step": "칸 간격", "dz": "높이 차이", "preset": "파지 번호", "tip": "손끝 높이(작업대에서, 0은 자동)",
-               "pick_x": "잡을 자리 X", "pick_y": "잡을 자리 Y", "pick_size": "잡을 자리 한 변(0은 자동)", "other": "보관할 곳 쓰기", "other_x": "보관할 곳 X", "other_y": "보관할 곳 Y", "other_dz": "보관할 곳 높이"}
+               "pick_x": "잡을 자리 X", "pick_y": "잡을 자리 Y", "pick_size": "잡을 자리 한 변(0은 자동)", "other": "보관할 곳 쓰기", "other_x": "보관할 곳 X", "other_y": "보관할 곳 Y", "other_dz": "보관할 곳 높이", "tol": "허용 오차"}
 OTHER = -1  # 보관할 곳의 칸 번호. 한 번에 하나만 둔다. shortcut: 통이어도 하나를 놓으면 비울 때까지 더 놓지 않는다, 여러 개를 쌓으려면 쌓인 높이를 재야 한다
 STEP_NAMES = ("부품 위로 이동", "집는 높이로 내려가기", "들어 올리기", "놓을 자리 위로 이동하며 회전", "놓는 높이로 내려가기", "위로 올라가기")  # 경유점 1~6
 SAME_PART_MM = 25.0  # 다시 찍은 사진에서 이 거리 안의 것을 같은 부품으로 본다
@@ -78,6 +79,8 @@ def taught(app) -> dict | None:
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
+        if not all(n in data for n in ("잡을 자세", "놓을 자세", "보관할 자세")) or "tray" not in data["잡을 자세"]:
+            return None  # 아직 다 교시하지 않았다
         assert all(len(data[n]["joints_deg"]) == 6 for n in ("잡을 자세", "놓을 자세", "보관할 자세")) and np.shape(data["잡을 자세"]["tray"]) == (4, 2)
         return data | {"release_z": FAKE_TABLE_Z + float(data["보관할 자세"]["release_above_table_mm"])}
     except (ValueError, KeyError, TypeError, AssertionError):
@@ -115,17 +118,51 @@ class Tray:
         self.job: dict = {}  # 마지막 plan: {token, steps}. run이 한 번 쓰면 버린다
         self.gone: set[int] = set()  # 이미 옮긴 부품의 번호(0부터). 턱 자리를 볼 때 뺀다
         self.running = ""  # 로봇이 지금 하는 일. 화면이 1초마다 읽는다
+        self.halt = False  # 「정지」를 눌렀는지. 옮기던 부품까지 하고 멈춘다
+        self.cells_for, self.cells = None, []
         self.spots_for: list = []
         self.spots: list[tuple] | None = None  # 팔이 닿는 [(손가락 끝 x, y, 그때의 카메라 → 베이스)]
 
     # ---------- 화면에 주는 값 ----------
 
     def state(self, _body: dict | None = None) -> dict:
-        reg = self.reg and {n: float(self.reg[n]) for n in tray_angle.FEATURE} | {"tilt": self.reg.get("tilt"), "edge": self.reg.get("edge"), "photo": self.reg["photo"], "photo_old": self.reg.get("photo_old", False)}
+        reg = self.reg and {n: float(self.reg[n]) for n in tray_angle.FEATURE} | {"tilt": self.reg.get("tilt"), "edge": self.reg.get("edge"), "photo": self.reg["photo"], "photo_old": self.reg.get("photo_old", False), "goal": self._goal()}
         return {
             "ok": True, "real": self.app.real, "show_deg": tray_angle.SHOW_DEG, "name": self.name, "names": sorted(f.stem for f in (self.main_dir / "parts").glob("*.json")), "reg": reg,
-            "photo": self.scene is not None, "pick_area": self._pick_area(), "seen": self._seen(), "flat": self.scene["flat"] if self.scene else None, "results": self.results, "steps": self.steps, "after": self.after, "other_used": self._other_full(), "running": self.running, "busy": self.app.lock.locked(), "place": self._place(), "place_labels": PLACE_LABEL, "place_ranges": PLACE_RANGE, "used": self._used(), "fakes": list(tray_angle.FAKE_FACE),
+            "photo": self.scene is not None, "pick_area": self._pick_area(), "seen": self._seen(), "flat": self.scene["flat"] if self.scene else None, "results": self.results, "steps": self.steps, "after": self.after, "other_used": self._other_full(), "running": self.running, "busy": self.app.lock.locked(), "place": self._place(), "place_labels": PLACE_LABEL, "place_ranges": PLACE_RANGE, "used": self._used(), "fakes": list(tray_angle.FAKE_FACE), "halt": self.halt,
+            **self._cells(), "taught": self._taught_times(),
         }
+
+    def _taught_times(self) -> dict:
+        """세 자세를 언제 저장했는지. 저장한 적이 없으면 없다. tray는 트레이 모서리를 정했는지다."""
+        path = self.main_dir / "taught_poses.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+            return {n: {"time": q.get("time", ""), "up": q.get("above_table_mm"), "xy": q.get("photo_xy"), "tray": "tray" in q} for n, q in data.items()}
+        except (ValueError, AttributeError):
+            return {}
+
+    def _cells(self) -> dict:
+        """잡을 트레이의 네 모서리 tray와 네 칸 cells. 칸은 사진에서 보이는 순서(왼쪽 위, 오른쪽 위, 왼쪽 아래, 오른쪽 아래)이고 box는 사진 픽셀 (왼쪽, 위, 폭, 높이)다."""
+        poses = taught(self.app)
+        (x0, x1), (y0, y1) = self._pick_area() if poses is None else ((0, 0), (0, 0))
+        tray = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] if poses is None else poses["잡을 자세"]["tray"]
+        key = (tray, poses and poses["잡을 자세"]["joints_deg"])
+        if key != self.cells_for:
+            k, t = self.app._camera()
+            at = lambda a, b: (1 - a) * ((1 - b) * p[0] + b * p[3]) + a * ((1 - b) * p[1] + b * p[2])
+            p, cells = np.array(tray, float), []
+            for a, b in ((0, 0), (0, 0.5), (0.5, 0), (0.5, 0.5)):
+                uv = np.array([tray_angle.to_pixel({"k": k, "t": t, "table_z": FAKE_TABLE_Z}, *at(a + i, b + j), 0.0) for i, j in ((0, 0), (0.5, 0), (0.5, 0.5), (0, 0.5))])
+                x, y = at(a + 0.25, b + 0.25)
+                cells.append({"x": float(x), "y": float(y), "box": [int(v) for v in (*uv.min(0), *(uv.max(0) - uv.min(0)))]})
+            cells.sort(key=lambda q: q["box"][1])
+            self.cells_for, self.cells = key, [q for row in (cells[:2], cells[2:]) for q in sorted(row, key=lambda q: q["box"][0])]
+        return {"cells": self.cells, "tray": tray}
+
+    def _goal(self) -> float:
+        """놓을 각도. 따로 정하지 않았으면 등록할 때 특이점이 향하던 각도다."""
+        return float(self.reg.get("goal", self.reg["dir"]))
 
     def cloud(self, _body: dict) -> dict:
         """3D 화면에 그릴 점. 사진에서 띄엄띄엄 고른 픽셀의 위치(mm), 색, 픽셀 번호."""
@@ -326,6 +363,28 @@ class Tray:
         self.reg, self.name, self.picked = reg, name, None
         if self.scene is not None:
             self._measure_all()
+        return self.state()
+
+    def parts(self, _body: dict) -> dict:
+        """저장한 부품의 이름과 사진. 읽지 못하는 파일은 뺀다."""
+        out = []
+        for f in sorted((self.main_dir / "parts").glob("*.json")):
+            with contextlib.suppress(SystemExit):
+                reg = tray_angle.load_feature(f)
+                out.append({"name": f.stem, "photo": reg.get("photo") or self._jpeg(tray_angle.height_picture(reg)), "goal": reg.get("goal", reg["dir"])})
+        return {"ok": True, "parts": out}
+
+    def set_goal(self, body: dict) -> dict:
+        """놓을 각도(화면의 각도기 눈금)를 바꾼다. 저장한 부품이면 파일에도 적는다."""
+        deg = body.get("deg")
+        if self.reg is None:
+            raise SystemExit("먼저 부품을 고르세요.")
+        if isinstance(deg, bool) or not isinstance(deg, (int, float)) or not -180 <= deg <= 180:
+            raise SystemExit("목표 각도는 -180에서 180 사이 숫자로 넣으세요.")
+        self.reg["goal"], self.job = float(tray_angle.wrap(deg - tray_angle.SHOW_DEG)), {}
+        path = self.main_dir / "parts" / f"{self.name}.json"
+        if self.name and path.exists():
+            path.write_text(json.dumps(json.loads(path.read_text(encoding="utf-8")) | {"goal": self.reg["goal"]}, ensure_ascii=False), encoding="utf-8")
         return self.state()
 
     # ---------- 놓는 위치 ----------
@@ -534,7 +593,7 @@ class Tray:
         """부품 i를 집어 slot 칸에 돌려 놓는 경로 6개. 보관할 곳이면 방향을 모르므로 돌리지 않는다. 할 수 없으면 ValueError."""
         limits, r, part, scene, other = w["limits"], self.results[i], self.scene["parts"][i], self.scene, slot == OTHER
         grip_h = self._grip_h(w, part, other)
-        deg, want = (0.0, 0.0) if other else (r["deg"], tray_angle.wrap(self.reg["dir"] - r["deg"]))
+        deg, want = (0.0, 0.0) if other else (r["deg"], tray_angle.wrap(self._goal() - r["deg"]))
         # 손목 각도: 턱을 댈 수 있는 방향, 턱 3개 가운데 첫 턱으로 삼을 것, 구분되지 않는 방향 가운데 놓을 쪽을 모두 늘어놓는다
         g, label, mid = w["gio"], scene["labels"][scene["v"], scene["u"]], (r["x_mm"], r["y_mm"])
         (low, high), home_rz, period = w["wrist"], limits.tool_rotation_deg[2], 360.0 if other else self.reg["period"]
@@ -708,8 +767,8 @@ class Tray:
         lost = [i for i, r in enumerate(self.results) if r["deg"] is None and (store or len(used) < w["place"]["count"])]
         if not steps and not lost:
             raise SystemExit("옮길 수 있는 부품이 없습니다. " + " ".join(f"{i + 1}번: {why}." for i, why in skip.items()))
-        lines = [f"{s['i'] + 1}번 → {s['slot'] + 1}번 칸, {abs(s['turn']):.0f}° 돌림, 집는 깊이 {s['depth']:.0f} mm(손끝은 작업대 위 {s['grip_h']:.0f} mm), 세 손가락은 지름 {s['wide']:.0f} mm에서 닿음(부품 가운데에서 {s['aside']:.0f} mm 비켜 잡음)" for s in steps] + [f"{i + 1}번: 수직 위에서 다시 찍고, 재어지면 옮김{', 등록한 부품이 아니면 돌리지 않고 보관할 곳(X ' + format(w['place']['other_x'], '.0f') + ', Y ' + format(w['place']['other_y'], '.0f') + ')에 놓음' if store else ''}" for i in lost] + [f"{i + 1}번은 지금 집을 수 없음: {why}" for i, why in skip.items()]
-        lines += [f"주의: {n + 1}번 칸은 사진에 다 보이지 않습니다. 비었는지 직접 보세요" for n in range(w["place"]["count"]) if n not in self._used() and self._unseen(*self._slot_xy(w["place"], n))]
+        lines = [f"{s['i'] + 1}번 → {'놓을 자리' if w['place']['count'] == 1 else self._slot_name(s['slot'])}, {abs(s['turn']):.0f}° 돌림, 집는 깊이 {s['depth']:.0f} mm(손끝은 작업대 위 {s['grip_h']:.0f} mm), 세 손가락은 지름 {s['wide']:.0f} mm에서 닿음(부품 가운데에서 {s['aside']:.0f} mm 비켜 잡음)" for s in steps] + [f"{i + 1}번: 수직 위에서 다시 찍고, 재어지면 옮김{', 등록한 부품이 아니면 돌리지 않고 보관할 곳(X ' + format(w['place']['other_x'], '.0f') + ', Y ' + format(w['place']['other_y'], '.0f') + ')에 놓음' if store else ''}" for i in lost] + [f"{i + 1}번은 지금 집을 수 없음: {why}" for i, why in skip.items()]
+        lines += [f"주의: 놓을 자리({n + 1}번)는 사진에 다 보이지 않습니다. 비었는지 직접 보세요" for n in range(w["place"]["count"]) if n not in self._used() and self._unseen(*self._slot_xy(w["place"], n))]
         if lost and store and self._unseen(*self._slot_xy(w["place"], OTHER)):
             lines.append("주의: 보관할 곳은 사진에 다 보이지 않습니다. 비었는지 직접 보세요")
         if w["place"]["other"] and not store and any(r["deg"] is None for r in self.results):
@@ -772,7 +831,7 @@ class Tray:
         if w["place"] != job["place"]:
             raise SystemExit("경로를 만든 뒤 놓는 위치가 바뀌었습니다. 경로를 다시 만드세요. 로봇은 움직이지 않았습니다.")
         io, limits, skip = w["io"], w["limits"], {}
-        self.steps = [s for s in self.steps if not s["run"]]
+        self.steps, self.halt = [s for s in self.steps if not s["run"]], False
         robot = gripper = None
         held, moved, reason = False, False, ""
         try:
@@ -850,7 +909,7 @@ class Tray:
 
             def carry() -> None:
                 """지금 집을 수 있는 부품을 모두 옮긴다."""
-                while step := self._next_pick(w, self.gone, self._used(), skip):
+                while not self.halt and (step := self._next_pick(w, self.gone, self._used(), skip)):
                     move(step)
                     look_placed(step["i"], step["slot"], step["path"][-1][1])
                     self._draw()
@@ -861,7 +920,7 @@ class Tray:
             for i, part in enumerate(self.scene["parts"]):
                 if self.results[i]["deg"] is not None or i in self.gone:
                     continue
-                if len(self._used()) >= w["place"]["count"] and not self._other_open(w):
+                if self.halt or len(self._used()) >= w["place"]["count"] and not self._other_open(w):
                     break
                 spot = self._best_spot(w, part)
                 if spot is None:
@@ -905,9 +964,12 @@ class Tray:
             for i, why in skip.items():
                 if i not in self.gone:
                     self.results[i] |= {"left": why}
-            self._log(self.results, reason)
-            self._log_times()
+            stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")  # 두 기록과 사진을 이 시각으로 잇는다(history.py)
+            self._log(self.results, reason, stamp)
+            self._log_times(stamp)
             self._draw()
+            if self.app.real:
+                history.keep_photo(self.main_dir, stamp, self.app.image_path("tray_after" if self.after else "tray"))
         return self.state() | {"ok": not reason, "reason": reason, "need_home": bool(reason) and moved}
 
     @contextlib.contextmanager
@@ -947,7 +1009,7 @@ class Tray:
                     elif m["deg"] is None:
                         r["check"] = {"deg": None, "why": m["why"]}
                     else:
-                        r["check"] = {"deg": m["deg"], "off": float(tray_angle.wrap(m["deg"] - self.reg["dir"], self.reg["period"])), "dist": dist, "why": "", "where": where}
+                        r["check"] = {"deg": m["deg"], "off": float(tray_angle.wrap(m["deg"] - self._goal(), self.reg["period"])), "dist": dist, "why": "", "where": where}
                 cv2.imencode(".png", tray_angle.draw(color, scene, found))[1].tofile(self.app.image_path("tray_after"))
                 self.after = True
         except (SystemExit, OSError, ValueError, cv2.error) as e:
@@ -967,7 +1029,7 @@ class Tray:
         deg = self.poses[n][2] + turn
         self.poses[n] = (*self._slot_xy(place, slot), deg, "놓음")
         if "fake_off" in self.reg and slot != OTHER:
-            r["put_err"] = abs(tray_angle.wrap(deg + self.reg["fake_off"] - self.reg["dir"], self.reg["period"]))
+            r["put_err"] = abs(tray_angle.wrap(deg + self.reg["fake_off"] - self._goal(), self.reg["period"]))
 
     def _again(self, i: int, part: dict, k: dict, t: np.ndarray) -> dict:
         """부품 위에서 찍어 다시 잰다. 실패해도 로봇이 다음 부품과 홈으로 가게 이유만 남긴다. 집을 자리는 보정값(offset.json)을 잰 처음 사진의 것을 쓴다."""
@@ -988,7 +1050,12 @@ class Tray:
         except (SystemExit, OSError, ValueError, cv2.error) as e:
             return lost | {"why": str(e)}
 
-    def _log(self, results: list[dict], stopped: str = "") -> None:
+    def stop(self, _body: dict) -> dict:
+        """옮기던 부품까지 하고 멈추게 한다. 비상정지가 아니다."""
+        self.halt = bool(self.running)
+        return {"ok": True}
+
+    def _log(self, results: list[dict], stopped: str = "", stamp: str = "") -> None:
         if not self.app.real or not results:
             return
         num = lambda x, n: "" if x is None else round(x, n)
@@ -997,16 +1064,16 @@ class Tray:
         for n, r in enumerate(results, 1):
             c = r.get("check") or {}
             rows.append([self.name or "(저장 안 함)", n, num(r["x_mm"], 1), num(r["y_mm"], 1), deg(r["deg"]), num(r["score"], 3), "부품 위" if r["over"] else "촬영 대기 자세", "보관할 곳" if r.get("other") else r.get("slot", ""),
-                         deg(self.reg["dir"]), deg(c.get("deg")), num(c.get("off"), 2), num(c.get("dist"), 1), r["why"] or r.get("left", "") or c.get("why", "") or stopped])
-        self._append("tray_angles.csv", ["등록 이름", "번호", "x_mm", "y_mm", "특이점 각도_deg", "일치 점수", "찍은 자리", "놓은 칸", "놓을 각도_deg", "놓은 뒤 각도_deg", "각도 차이_deg", "위치 차이_mm", "이유"], rows)
+                         deg(self._goal()), deg(c.get("deg")), num(c.get("off"), 2), num(c.get("dist"), 1), r["why"] or r.get("left", "") or c.get("why", "") or stopped])
+        self._append("tray_angles.csv", ["등록 이름", "번호", "x_mm", "y_mm", "특이점 각도_deg", "일치 점수", "찍은 자리", "놓은 칸", "놓을 각도_deg", "놓은 뒤 각도_deg", "각도 차이_deg", "위치 차이_mm", "이유"], rows, stamp)
 
-    def _log_times(self) -> None:
+    def _log_times(self, stamp: str) -> None:
         if self.app.real:
-            self._append("tray_times.csv", ["순서", "단계", "걸린 시간_s"], [[n, s["name"], round(s["s"], 2)] for n, s in enumerate(self.steps, 1)])
+            self._append("tray_times.csv", ["순서", "단계", "걸린 시간_s"], [[n, s["name"], round(s["s"], 2)] for n, s in enumerate(self.steps, 1)], stamp)
 
-    def _append(self, name: str, header: list[str], rows: list[list]) -> None:
+    def _append(self, name: str, header: list[str], rows: list[list], stamp: str = "") -> None:
         path = self.main_dir / name
-        fresh, now = not path.exists(), datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        fresh, now = not path.exists(), stamp or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with path.open("a", newline="", encoding="utf-8-sig" if fresh else "utf-8") as f:
             w = csv.writer(f)
             if fresh:

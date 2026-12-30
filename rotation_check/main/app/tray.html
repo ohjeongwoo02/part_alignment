@@ -3,285 +3,215 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>여러 부품 정렬</title>
+  <title>부품 방향 정렬</title>
   <link rel="stylesheet" href="app.css">
-  <style>
-    .bar a { color: var(--shell-ink); }
-    .desk { max-width: 1500px; margin: 0 auto; padding: 1.25rem 1.5rem 6rem; display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(24rem, 1fr); gap: 1.25rem 1.75rem; align-items: start; }
-    .desk > * { min-width: 0; }
-    .wide { grid-column: 1 / -1; }
-
-    /* 왼쪽: 단계에 맞춰 바뀌는 큰 화면 */
-    .stage { position: sticky; top: 1rem; }
-    .tabs { display: flex; flex-wrap: wrap; gap: 0.25rem; }
-    .tabs button { font: inherit; font-weight: 600; min-height: 2.75rem; padding: 0.4rem 1rem; border: 0; border-radius: 6px 6px 0 0; background: none; color: var(--ink-2); cursor: pointer; }
-    .tabs button[aria-pressed="true"] { background: #26343e; color: #fff; }
-    .tabs button:disabled { color: #7d8a93; cursor: not-allowed; }
-    .screen { background: #26343e; border-radius: 0 8px 8px 8px; overflow: hidden; aspect-ratio: 5 / 4; max-height: calc(100vh - 11rem); width: 100%; }
-    .screen > * { width: 100%; height: 100%; display: block; object-fit: contain; }
-    .screen.pick #photo, .screen.pick #cloud, .screen.edit #map { cursor: crosshair; }
-    #cloud { touch-action: none; }
-    #place h3 { margin: 0.4rem 0 0; }
-    .teach { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; border: 1px solid var(--line, #c9d2d8); border-radius: 8px; padding: 0.5rem 0.8rem; margin: 0; }
-    #jog { width: min(1180px, 96vw); max-width: none; }
-    #jog-live { display: grid; grid-template-columns: minmax(0, 1fr) 19rem; gap: 1rem; align-items: start; }
-    #jog-live[hidden] { display: none; }
-    #jog-view { width: 100%; background: #16222b; border-radius: 8px; display: block; }
-    #jog-view text { font-size: 30px; font-weight: 700; text-anchor: middle; fill: #fff; paint-order: stroke; stroke: #000; stroke-width: 6px; }
-    #jog-side { display: grid; gap: 0.7rem; }
-    #jog-side p { margin: 0; }
-    #jog-side kbd { border: 1px solid #8b99a3; border-radius: 4px; padding: 0 0.35rem; background: #fff; }
-    @media (max-width: 800px) { #jog-live { grid-template-columns: 1fr; } }
-    #map text { font-size: 18px; font-weight: 700; text-anchor: middle; dominant-baseline: central; fill: var(--ink); }
-    #map .on-dark { fill: #fff; font-size: 13px; }
-    #cap { margin-top: 0.6rem; max-width: 46rem; }
-
-    /* 오른쪽: 한 번에 한 단계만 펼친다 */
-    .steps { display: grid; gap: 0; }
-    .step { border-left: 3px solid var(--line); padding: 0 0 0.4rem 1.6rem; margin-left: 1.1rem; }
-    .step:last-of-type { border-left-color: transparent; }
-    .step h2 { font-size: inherit; }
-    .step-head { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 0.75rem; width: calc(100% + 2.8rem); margin-left: -2.8rem; padding: 0.3rem 0; min-height: 2.75rem; font: inherit; text-align: left; color: var(--ink-2); background: none; border: 0; cursor: pointer; }
-    .step-head:disabled { cursor: progress; }
-    .step-no { width: 2.3rem; height: 2.3rem; border-radius: 50%; display: grid; place-items: center; font-weight: 700; background: var(--ground); border: 2px solid #8b99a3; }
-    .step-name { font-weight: 700; font-size: 1.1rem; }
-    .step-note { font-size: 0.95rem; }
-    .step.done { border-left-color: var(--accent); }
-    .step.done .step-no { background: var(--accent); border-color: var(--accent); color: #fff; }
-    .step.open .step-head { color: var(--ink); }
-    .step.open .step-no { background: var(--ink); border-color: var(--ink); color: #fff; }
-    .step.open .step-name { font-size: 1.4rem; }
-    .step-body { display: grid; gap: 0.9rem; padding: 0.4rem 0 1.4rem; }
-    .step-body > .btn, .big { justify-self: start; min-height: 3.25rem; padding-inline: 1.6rem; font-size: 1.1rem; }
-    .todo { margin: 0; padding-left: 1.3rem; display: grid; gap: 0.45rem; }
-    .todo li::marker { font-weight: 700; }
-    .field { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
-    .field input, .field select { font: inherit; min-height: 2.75rem; padding: 0.45rem 0.6rem; border: 1px solid var(--ink-2); border-radius: 6px; min-width: 0; width: 12rem; background: #fff; }
-    .newpart { display: grid; gap: 0.9rem; padding: 1rem 1.1rem; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
-    #reg-box { margin: 0; display: grid; grid-template-columns: 8rem 1fr; gap: 0.9rem; align-items: center; }
-    #reg-photo { width: 100%; display: block; border-radius: 6px; }
-    .estop { align-items: flex-start; }
-    .link { font: inherit; font-weight: 600; padding: 0.3rem 0; min-height: 2.75rem; justify-self: start; background: none; border: 0; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
-    .why { color: var(--warn); font-weight: 600; }
-
-    /* 각도기: 작업대에 붙인 용지와 같은 방향(오른쪽 0°, 반시계 +) */
-    .angle { display: grid; grid-template-columns: 11.5rem 1fr; gap: 1.25rem; align-items: center; }
-    .angle svg { width: 100%; display: block; }
-    .angle svg text { font-size: 15px; font-weight: 600; text-anchor: middle; dominant-baseline: central; fill: var(--ink-2); }
-    .angle dl { margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-flow: column; grid-template-rows: repeat(4, auto); gap: 0 1rem; }
-    .angle dd + dt { margin-top: 0.7rem; }
-    .angle dt { display: flex; align-items: center; gap: 0.5rem; font-size: 0.95rem; color: var(--ink-2); }
-    .angle dt::before { content: ""; width: 1.4rem; height: 4px; background: var(--key); }
-    .angle dt.no-key::before { display: none; }
-    .angle dd { margin: 0; font-size: 1.5rem; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; }
-    .placed { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; }
-    .placed .bad { color: var(--fail); font-weight: 700; }
-
-    .setup { border-top: 1px solid var(--line); padding-top: 0.5rem; }
-    .setup > summary { cursor: pointer; font-weight: 600; min-height: 2.75rem; display: flex; align-items: center; gap: 0.5rem; }
-    .setup > summary::before { content: "+"; font-weight: 700; width: 1rem; }
-    .setup[open] > summary::before { content: "−"; }
-    .setup > div { display: grid; gap: 0.9rem; padding: 0.4rem 0 1rem; }
-    #place { display: grid; gap: 0.9rem; }
-    .place { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.6rem; }
-    .place label { display: grid; gap: 0.2rem; font-size: 0.95rem; }
-    .place input { min-width: 0; width: 100%; border-color: var(--ink-2); }
-    td.bad { color: var(--fail); font-weight: 700; }
-    td.why-cell { white-space: normal; min-width: 14rem; }
-    .moving p { max-width: 70rem; }
-    #ask ul { max-height: 45vh; overflow: auto; }
-    [hidden] { display: none !important; }
-    @media (max-width: 1000px) { .desk { grid-template-columns: minmax(0, 1fr); } .stage { position: static; } }
-    @media (max-width: 520px) { .desk { padding-inline: 1rem; } .angle { grid-template-columns: 1fr; } .angle svg { max-width: 12rem; } .step { padding-left: 1.2rem; } .step-head { width: calc(100% + 2.4rem); margin-left: -2.4rem; } .step-note { display: none; } }
-  </style>
+  <link rel="stylesheet" href="tray.css">
 </head>
-<body>
-  <header class="bar"><div class="bar-title"><h1>여러 부품 정렬</h1><span id="mode" class="mode">모드 확인 중</span></div></header>
-  <main class="desk">
-    <section class="stage" aria-label="작업대 화면">
-      <div class="tabs" id="tabs">
-        <button type="button" data-free data-view="map" aria-pressed="true">놓을 자리</button>
-        <button type="button" data-free data-view="photo" aria-pressed="false">사진</button>
-        <button type="button" data-free data-view="cloud" aria-pressed="false">3D 점</button>
-        <button type="button" data-free data-view="after" aria-pressed="false">놓은 뒤 사진</button>
+<body data-page="work">
+  <header class="top">
+    <h1>부품 방향 정렬</h1>
+    <nav id="pages" aria-label="화면 고르기">
+      <button type="button" data-free data-page="work" aria-pressed="true">작업</button>
+      <button type="button" data-free data-page="manage" aria-pressed="false">관리</button>
+      <button type="button" data-free data-page="setup" aria-pressed="false">설정</button>
+    </nav>
+    <ul class="states" aria-label="장비 연결 상태">
+      <li data-link="robot">로봇 <b>확인 중</b></li>
+      <li data-link="camera">카메라 <b>확인 중</b></li>
+      <li data-link="grip">그리퍼 <b>확인 중</b></li>
+    </ul>
+  </header>
+
+  <div class="messages">
+    <div id="notice" class="notice" role="status" hidden></div>
+    <section id="recover" class="notice warn" hidden>
+      <div>
+        <p class="notice-title">로봇을 촬영 대기 자세(잡을 자세)로 보내야 합니다</p>
+        <label class="estop"><input type="checkbox" id="home-ok"><span>비상정지 버튼 옆에 사람이 있고, 로봇 주변에 아무도 없습니다.</span></label>
+        <button type="button" id="home" class="btn btn-go">촬영 대기 자세로 보내기</button>
+      </div>
+    </section>
+    <section id="full" class="notice warn" hidden>
+      <div>
+        <p id="slots" class="notice-title"></p>
+        <p>부품을 손으로 치운 뒤 누르세요.</p>
+        <button type="button" id="clear" class="btn">칸을 비웠음</button>
+      </div>
+    </section>
+  </div>
+
+  <!-- 작업 -->
+  <main id="work" class="page">
+    <dl class="kpis card">
+      <div><dt>라인 상태</dt><dd><span id="line" class="pill">대기</span></dd></div>
+      <div><dt>오늘 수량</dt><dd><b id="k-all">0</b>개</dd></div>
+      <div class="good"><dt>양품</dt><dd><b id="k-ok">0</b>개</dd></div>
+      <div class="bad"><dt>방향 불량</dt><dd><b id="k-bad">0</b>개</dd></div>
+      <div class="other"><dt>모르는 물건</dt><dd><b id="k-other">0</b>개</dd></div>
+      <div class="time"><dt>한 개 시간</dt><dd><b id="k-time">—</b>초</dd></div>
+      <div><dt>트레이에 남은 부품</dt><dd><b id="k-left">—</b>/ 4</dd></div>
+    </dl>
+
+    <section class="view" id="stage" aria-label="카메라">
+      <div class="view-head">
+        <h2>카메라</h2>
+        <div class="tabs" id="tabs">
+          <button type="button" data-free data-view="cells" aria-pressed="true">칸별 보기</button>
+          <button type="button" data-free data-view="photo" aria-pressed="false">사진</button>
+          <button type="button" data-free data-view="cloud" aria-pressed="false">3D 점</button>
+          <button type="button" data-free data-view="after" aria-pressed="false">놓은 뒤 사진</button>
+        </div>
       </div>
       <div class="screen" id="screen">
-        <svg id="map" viewBox="-90 -430 380 304" role="img" aria-label="위에서 본 작업대. 부품과 놓을 자리"></svg>
+        <div id="cells">
+          <div id="tray-cells"></div>
+          <article id="put-cell" class="cell put"></article>
+          <article id="other-cell" class="cell bin"></article>
+        </div>
         <img id="photo" alt="찍은 사진. 부품마다 번호와 잰 방향이 그려져 있다" hidden>
         <div id="cloud" hidden></div>
         <img id="after" alt="놓은 뒤 찍은 사진. 놓인 방향이 화살표로 그려져 있다" hidden>
       </div>
-      <p id="cap" class="hint"></p>
+      <p id="cap"></p>
     </section>
 
-    <div>
-      <div id="notice" class="notice" role="status" hidden></div>
-      <section id="recover" class="notice warn" hidden>
-        <div>
-          <p class="notice-title">로봇을 촬영 대기 자세로 보내야 합니다</p>
-          <label class="estop"><input type="checkbox" id="home-ok"><span>비상정지 버튼 옆에 사람이 있고, 로봇 주변에 아무도 없습니다.</span></label>
-          <button type="button" id="home" class="btn btn-go">촬영 대기 자세로 보내기</button>
-        </div>
-      </section>
-      <section id="full" class="notice warn" hidden>
-        <div>
-          <p id="slots" class="notice-title"></p>
-          <p>부품을 손으로 치운 뒤 누르세요.</p>
-          <button type="button" id="clear" class="btn">칸을 비웠음</button>
-        </div>
-      </section>
-
-      <div class="steps">
-        <section class="step" data-step="1">
-          <h2><button type="button" class="step-head"><span class="step-no">1</span><span class="step-name">부품 정하기</span><span class="step-note" id="note1"></span></button></h2>
-          <div class="step-body">
-            <figure id="reg-box" hidden><img id="reg-photo" alt="등록한 부품. 화살표가 놓을 방향이다"><figcaption><p id="reg"></p><p id="reg-note" class="hint"></p></figcaption></figure>
-            <p id="half" class="why" hidden></p>
-            <div id="known">
-              <p class="field"><label for="saved">저장한 부품</label><select id="saved"></select><button type="button" id="load" class="btn btn-primary">이 부품으로 시험</button></p>
-              <button type="button" id="new" class="link">목록에 없는 부품 등록하기</button>
-            </div>
-            <div id="newpart" class="newpart" hidden>
-              <h3 style="margin: 0">새 부품 등록</h3>
-              <p class="field" id="fake-row" hidden><label for="fake">가상 부품</label><select id="fake"></select></p>
-              <ol class="todo">
-                <li>부품을 <strong>놓고 싶은 방향으로</strong> 노란 직사각형 안에 두고 찍습니다. 이 방향이 놓을 각도가 됩니다.</li>
-                <li>왼쪽 사진에서 방향을 알려 주는 면(홈, 튀어나온 곳)의 가운데를 누릅니다.</li>
-                <li id="save-todo">이름을 붙여 저장하면 다음부터 고르기만 하면 됩니다.</li>
-              </ol>
-              <button type="button" id="shoot-reg" class="btn btn-primary" style="justify-self: start">등록할 사진 찍기</button>
-              <label class="estop"><input type="checkbox" id="slope"><span>누를 면이 비스듬히 기울어 있습니다(15~70°)</span></label>
-              <label class="estop"><input type="checkbox" id="edge"><span>면 대신 옆선으로 재기(박스, 육각기둥처럼 특이점이 없는 부품). 사진에서 부품 바깥 테두리의 곧은 선을 누르세요</span></label>
-              <p class="field" id="files"><label for="name">이름</label><input id="name" maxlength="30" placeholder="예: 고정자"><button type="button" id="save" class="btn">저장</button></p>
-              <button type="button" id="skip" class="link" hidden>저장하지 않고 다음으로</button>
-            </div>
-          </div>
-        </section>
-
-        <section class="step" data-step="2">
-          <h2><button type="button" class="step-head"><span class="step-no">2</span><span class="step-name">부품 놓고 찍기</span><span class="step-note" id="note2"></span></button></h2>
-          <div class="step-body">
-            <ol class="todo">
-              <li>부품을 <strong>아무 각도로나 돌려서</strong> 왼쪽 그림의 노란 직사각형 「부품 놓는 곳」 안에 둡니다.</li>
-              <li>놓을 칸은 비워 둡니다. 부품과 칸, 부품끼리는 10 cm 넘게 띄웁니다.</li>
-              <li>작업대에서 손을 뺍니다.</li>
-            </ol>
-            <button type="button" id="shoot" class="btn btn-primary">찍고 각도 재기</button>
-            <p class="hint">로봇은 움직이지 않습니다.<span id="cam-hint" hidden> 카메라를 쓰는 다른 프로그램은 먼저 끄세요.</span></p>
-          </div>
-        </section>
-
-        <section class="step" data-step="3">
-          <h2><button type="button" class="step-head"><span class="step-no">3</span><span class="step-name">로봇으로 돌려 놓기</span><span class="step-note" id="note3"></span></button></h2>
-          <div class="step-body">
-            <div class="angle"><svg id="dial" viewBox="-130 -130 260 260" role="img" aria-label="각도기. 지금 각도와 놓을 각도"></svg><dl id="turn"></dl></div>
-            <p id="lost" class="why" hidden></p>
-            <p id="grip"></p>
-            <div>
-              <label class="estop"><input type="checkbox" id="estop"><span>비상정지 버튼 옆에 사람이 있고, 로봇 주변에 아무도 없습니다.</span></label>
-              <label class="estop"><input type="checkbox" id="clear-ok"><span>부품, 놓을 칸, 보관할 곳 둘레 7 cm 안에 다른 물건이 없습니다. 사진에 안 보이는 곳도 눈으로 봤습니다.</span></label>
-            </div>
-            <button type="button" id="run" class="btn btn-go">정렬 시작</button>
-            <p id="why" class="why"></p>
-            <p class="hint">누르면 할 일을 먼저 보여 줍니다. 거기서 한 번 더 눌러야 로봇이 움직입니다.</p>
-          </div>
-        </section>
-
-        <section class="step" data-step="4">
-          <h2><button type="button" class="step-head"><span class="step-no">4</span><span class="step-name">결과 보기</span><span class="step-note" id="note4"></span></button></h2>
-          <div class="step-body">
-            <p id="no-result" class="hint">부품을 돌려 놓으면 놓을 각도와 얼마나 차이 나는지 여기에 나옵니다.</p>
-            <div id="result" style="display: grid; gap: 0.9rem">
-              <div class="angle"><svg id="dial-end" viewBox="-130 -130 260 260" role="img" aria-label="각도기. 놓을 각도와 놓인 각도"></svg><dl id="end"></dl></div>
-              <ul id="placed" class="placed"></ul>
-              <button type="button" id="next" class="btn btn-primary big">부품을 치우고 다시 시험</button>
-              <button type="button" id="keep" class="link">그대로 두고 다음 부품 찍기</button>
-            </div>
-          </div>
-        </section>
+    <div class="side">
+      <p class="card today">오늘 부품 <strong id="today">고르지 않음</strong> 목표 방향 <strong id="goal-now">—</strong> <button type="button" data-free class="link" id="to-setup">바꾸기</button></p>
+      <dl class="angles">
+        <div><dt>처음 각도</dt><dd id="a-first">—</dd></div>
+        <div class="turn"><dt id="a-turn-name">돌림</dt><dd id="a-turn">—</dd></div>
+        <div><dt>놓은 각도</dt><dd id="a-last">—</dd></div>
+      </dl>
+      <ol class="card five" id="five">
+        <li><b>카메라로 각도 읽기</b></li>
+        <li><b>부품 집기</b></li>
+        <li><b>돌려서 놓기</b></li>
+        <li><b>다시 찍어 확인</b></li>
+        <li><b>제자리로 돌아가기</b></li>
+      </ol>
+      <div class="card">
+        <label class="estop"><input type="checkbox" id="estop"><span>작업 범위에서 손을 뺐고, 비상정지 버튼 옆에 사람이 있어요.</span></label>
+        <label class="estop"><input type="checkbox" id="clear-ok"><span>부품, 놓을 자리, 보관할 곳 둘레 7 cm 안에 다른 물건이 없어요.</span></label>
       </div>
-
-      <details class="setup" id="setup">
-        <summary>자리 티칭과 집는 설정 바꾸기</summary>
-        <div>
-          <ol class="todo">
-            <li>아래에서 정할 자리를 하나 고릅니다.</li>
-            <li>펜던트로 손가락 끝을 그 자리 가운데 위로 옮기고 「지금 로봇 자리로 정하기」를 누릅니다. 사진을 찍은 뒤 왼쪽 그림을 눌러도 됩니다.</li>
-            <li>세 자리를 다 정했으면 「설정 저장」을 누릅니다.</li>
-          </ol>
-          <p id="want"></p>
-          <p id="area"></p>
-          <div id="place">
-            <fieldset class="teach"><legend>정할 자리</legend>
-              <label><input type="radio" name="teach" value="pick"> 잡을 자리</label>
-              <label><input type="radio" name="teach" value="put" checked> 놓을 자리(1번 칸)</label>
-              <label><input type="radio" name="teach" value="other"> 보관할 곳(다른 물품)</label>
-            </fieldset>
-            <button type="button" id="here" class="btn" style="justify-self: start">지금 로봇 자리로 정하기</button>
-            <button type="button" id="jog-open" class="btn" style="justify-self: start">카메라 화면 보며 키보드로 옮기기</button>
-            <h3>잡을 자리</h3>
-            <div id="place-pick" class="place"></div>
-            <p class="hint">이 정사각형 안의 부품만 찾습니다. 한 변을 0으로 두면 놓을 자리를 뺀 곳에서 자동으로 정합니다.</p>
-            <h3>놓을 자리</h3>
-            <p class="field"><label for="count">옮길 개수</label><select id="count" name="count"><option value="1">한 개만 (시험)</option><option value="6">여섯 개까지</option></select></p>
-            <div id="place-main" class="place"></div>
-            <h3>보관할 곳</h3>
-            <p class="field"><label for="other">등록한 부품이 아니면</label><select id="other" name="other"><option value="0">그대로 두기</option><option value="1">보관할 곳에 놓기</option></select></p>
-            <div id="place-other" class="place"></div>
-            <p class="hint">수직 위에서 다시 찍어도 등록한 부품과 모양이 다르면 돌리지 않고 여기에 놓습니다. 통을 두었으면 높이에 통 높이를 넣으세요. 한 번에 하나만 놓고, 치운 뒤 「칸을 비웠음」을 눌러야 다음 것을 놓습니다. 잡는 힘은 아래 파지 번호를 같이 씁니다.</p>
-            <h3>집는 설정</h3>
-            <div id="place-grip" class="place"></div>
-          </div>
-          <p class="hint">파지 번호는 그리퍼에 저장된 번호입니다(고정자 5, 올덤 6, 스텝모터 7). 높이 차이는 놓을 곳이 작업대보다 얼마나 높은지입니다. 손끝 높이는 집을 때 손가락 끝이 작업대에서 떨어진 거리입니다. 작을수록 깊이 내려가고 10 mm가 가장 낮습니다. 0을 넣으면 부품마다 몸통 높이의 절반으로 자동으로 정합니다(축처럼 솟은 곳은 뺍니다). 손가락 방향과 잡는 자리는 부품 모양을 보고 자동으로 정합니다.</p>
-          <p class="field"><button type="button" id="save-place" class="btn btn-primary">설정 저장</button><span id="unsaved" class="why" hidden>저장하지 않은 값이 있습니다</span></p>
-          <p class="hint">설정은 rotation_check/main/tray_place.json에 저장됩니다. 이 파일을 GitHub에 올리면 다른 사람도 같은 자리를 씁니다.</p>
-        </div>
-      </details>
+      <div class="go-row">
+        <button type="button" id="run" class="start">시작</button>
+        <button type="button" data-free id="stop" class="stop" disabled>정지<small>이번 부품까지 하고 멈춰요</small></button>
+      </div>
+      <p id="why" class="why"></p>
+      <p><button type="button" id="shoot" class="link">로봇은 두고 사진만 찍어 각도 보기</button></p>
     </div>
+    <p id="banner" class="banner" role="alert"></p>
+  </main>
 
-    <details class="setup wide" id="out" hidden>
-      <summary>측정값과 걸린 시간 자세히 보기</summary>
-      <div>
-        <h3 id="sum" style="margin: 0"></h3>
-        <div class="table-wrap"><table class="path"><thead><tr id="head"></tr></thead><tbody id="rows"></tbody></table></div>
-        <p class="hint">각도는 각도기 용지와 같습니다. 사진 오른쪽이 0°, 반시계 방향이 +입니다.</p>
-        <div class="table-wrap" id="time-box"><table class="path"><thead><tr><th>단계</th><th>걸린 시간</th></tr></thead><tbody id="times"></tbody></table></div>
-        <p id="total"></p>
-        <p class="hint">버튼을 누르기까지 사람이 기다린 시간은 넣지 않습니다. 연습 모드에서는 로봇이 움직이는 시간이 0초로 나옵니다.</p>
+  <!-- 관리 -->
+  <main id="manage" class="page" hidden>
+    <div class="filters"><span>기간</span><div id="days" class="chips"><button type="button" data-free data-day="today" aria-pressed="true">오늘</button><button type="button" data-free data-day="all" aria-pressed="false">전체</button></div>
+      <span>부품별로 보기</span><div id="names" class="chips"></div></div>
+    <dl class="totals">
+      <div class="card"><dt>전체 수량</dt><dd><b id="m-all">0</b>개</dd></div>
+      <div class="card good"><dt>평균 시간</dt><dd><b id="m-time">—</b>초</dd></div>
+      <div class="card time"><dt>양품률</dt><dd><b id="m-rate">—</b>%</dd></div>
+      <div class="card bad"><dt>방향 불량</dt><dd><b id="m-bad">0</b>개</dd></div>
+    </dl>
+    <section class="card log">
+      <div class="log-head"><h2>작업 이력</h2><div id="kinds" class="chips"></div></div>
+      <div class="table-wrap"><table><thead><tr><th>번호</th><th>시각</th><th>부품</th><th>돌린 각도</th><th>시간</th><th>결과</th><th>사진</th></tr></thead><tbody id="log"></tbody></table></div>
+    </section>
+    <div class="side">
+      <section class="card"><h2>실패 이유</h2><div id="reasons" class="bars"></div></section>
+      <section class="card"><h2>부품별 평균 각도 오차</h2><div id="errors" class="bars"></div><p class="hint"><span class="red">빨간 선</span>은 허용 오차 <span id="tol-now"></span>°</p></section>
+      <button type="button" id="wipe" class="btn danger">기록 비우기</button>
+      <button type="button" data-free id="export" class="btn btn-primary wide-btn">엑셀로 내보내기</button>
+    </div>
+  </main>
+
+  <!-- 설정 -->
+  <main id="setup" class="page" hidden>
+    <section class="card">
+      <h2><span class="no">1</span>연결</h2>
+      <ul class="links" id="links">
+        <li data-link="robot"><i></i><div><strong>로봇</strong><small>HCR-3A</small></div><b class="state">확인 중</b></li>
+        <li data-link="camera"><i></i><div><strong>카메라</strong><small>손목 3D 카메라</small></div><b class="state">확인 중</b></li>
+        <li data-link="grip"><i></i><div><strong>그리퍼</strong><small>로봇 I/O로 연결</small></div><b class="state">확인 중</b></li>
+      </ul>
+      <p id="c-why" class="why"></p>
+      <button type="button" id="connect" class="btn">연결 확인</button>
+      <h3>모든 부품에 같이 쓰는 값</h3>
+      <div id="place-common" class="fields"></div>
+      <p class="hint">손끝 높이는 집을 때 작업대에서 떨어진 거리입니다. 0이면 부품 몸통 높이의 절반까지 내려갑니다. 놓는 높이가 -3이면 작업대에서 3 mm 더 내려가 놓습니다.</p>
+      <p class="hint">파지 번호는 그리퍼에 저장된 번호입니다. 고정자 5, 올덤 6, 스텝모터 7.</p>
+    </section>
+
+    <section class="card">
+      <h2><span class="no">2</span>부품 등록</h2>
+      <div id="parts" class="parts"></div>
+      <div id="newpart" hidden>
+        <h3>새 부품 찍기</h3>
+        <p class="field" id="fake-row" hidden><label for="fake">가상 부품</label><select id="fake"></select></p>
+        <ol class="todo">
+          <li>부품을 <strong>놓고 싶은 방향으로</strong> 트레이 칸에 두고 찍습니다.</li>
+          <li>사진에서 방향을 알려 주는 면(커넥터, 홈)의 가운데를 누릅니다.</li>
+          <li id="save-todo">이름을 붙여 저장합니다.</li>
+        </ol>
+        <button type="button" id="shoot-reg" class="btn btn-primary">등록할 사진 찍기</button>
+        <label class="estop"><input type="checkbox" id="slope"><span>누를 면이 비스듬히 기울어 있음(15~70°)</span></label>
+        <label class="estop"><input type="checkbox" id="edge"><span>면 대신 옆선으로 재기(박스, 육각기둥처럼 특이점이 없는 부품)</span></label>
+        <p class="field" id="files"><label for="name">이름</label><input id="name" maxlength="30" placeholder="예: 고정자"><button type="button" id="save" class="btn btn-primary">저장</button></p>
+        <button type="button" id="reg-end" class="link">등록 그만하기</button>
       </div>
-    </details>
+      <div id="stage-here"></div>
+    </section>
+
+    <section class="card">
+      <h2><span class="no">3</span><span id="goal-title">놓는 방향</span></h2>
+      <figure class="dial"><svg id="dial" viewBox="-130 -130 260 260" role="img" aria-label="각도기. 화살표가 놓을 방향"></svg><img id="reg-photo" alt="등록할 때 찍은 사진. 화살표가 그때의 방향" hidden></figure>
+      <p id="reg" class="hint"></p>
+      <p id="half" class="why" hidden></p>
+      <div class="chips" id="quick"><button type="button" data-deg="0">0°</button><button type="button" data-deg="90">90°</button><button type="button" data-deg="180">180°</button><button type="button" data-deg="-90">-90°</button><button type="button" id="goal-reset">등록한 각도</button></div>
+      <div class="fields">
+        <label>목표 각도 (°)<input type="number" id="goal" min="-180" max="180" step="any"></label>
+        <div id="place-tol"></div>
+      </div>
+      <p class="hint">각도기 용지와 같습니다. 사진 오른쪽이 0°, 반시계 방향이 +입니다.</p>
+    </section>
+
+    <p class="save-bar card" id="unsaved" hidden><span>저장하지 않은 값이 있습니다.</span><button type="button" id="save-place" class="btn btn-primary">설정 저장</button></p>
+
+    <section class="card teach">
+      <h2><span class="no">4</span>카메라 보며 위치 설정</h2>
+      <div class="teach-grid">
+        <div>
+          <div class="live">
+            <svg id="live-view" viewBox="0 0 1280 1024" role="img" aria-label="손목 카메라 화면"><image id="live-photo" width="1280" height="1024"/><g id="live-marks"></g></svg>
+            <div id="live-off"><p>카메라가 꺼져 있습니다.</p><button type="button" data-free id="live-on" class="btn btn-primary">카메라 켜기</button></div>
+          </div>
+          <p id="live-at"></p>
+        </div>
+        <div class="teach-side">
+          <p>펜던트나 손으로 로봇을 옮기고, 화면을 보며 맞는 곳에서 누르세요. <strong>누르면 바로 저장됩니다.</strong> 이 버튼들은 로봇을 움직이지 않습니다.</p>
+          <article data-pose="잡을 자세"><div><b>잡을 자세</b><small></small><p>네 칸이 모두 보이는 높이. 여기서 사진을 찍습니다.</p></div><button type="button" class="btn" data-teach="pick">여기로 저장</button></article>
+          <article data-pose="트레이"><div><b>트레이 모서리</b><small></small><p>잡을 자세를 바꿨거나 트레이를 옮겼으면 다시 누르세요.</p></div><button type="button" class="btn" id="corner">모서리 누르기</button></article>
+          <article data-pose="놓을 자세"><div><b>놓을 자리</b><small></small><p>손끝 바로 아래에 놓습니다.</p></div><button type="button" class="btn" data-teach="put">여기로 저장</button></article>
+          <article data-pose="보관할 자세"><div><b>보관할 곳</b><small></small><p>모르는 물건을 놓는 곳. 지금 손끝 높이까지만 내려갑니다.</p></div><button type="button" class="btn" data-teach="other">여기로 저장</button></article>
+          <p class="field"><label for="other">모르는 물건은</label><select id="other" name="other"><option value="0">그대로 두기</option><option value="1">보관할 곳에 놓기</option></select></p>
+          <p id="live-say" class="why" role="status"></p>
+          <div class="btn-row"><button type="button" data-free id="live-end" class="btn" hidden>카메라 끄기</button><button type="button" id="go-home" class="btn">촬영 대기 자세로 보내기</button></div>
+        </div>
+      </div>
+      <details><summary>위에서 본 작업 영역과 숫자로 고치기</summary>
+        <div class="map-grid"><svg id="map" role="img" aria-label="위에서 본 잡을 곳, 놓을 자리, 보관할 곳"></svg><div><p id="area" class="hint"></p><div id="place-xy" class="fields"></div></div></div>
+      </details>
+    </section>
   </main>
 
   <dialog id="ask" aria-labelledby="ask-title">
     <h2 id="ask-title">로봇이 이렇게 움직입니다</h2>
     <ul id="ask-lines" class="confirm-list"></ul>
     <details id="ask-more"><summary>첫 부품의 이동 경로</summary><ul id="ask-path" class="confirm-list"></ul></details>
-    <p><strong>「로봇 움직이기」를 누르면 바로 움직입니다.</strong> 멈추려면 펜던트 비상정지를 누르세요.</p>
-    <form method="dialog" class="btn-row end" style="margin-top: 1rem"><button data-free class="btn btn-quiet" value="no" autofocus>취소</button><button data-free class="btn btn-go" value="yes">로봇 움직이기</button></form>
+    <p><strong>「로봇 움직이기」를 누르면 바로 움직입니다.</strong> 급하게 멈추려면 펜던트 비상정지를 누르세요.</p>
+    <form method="dialog" class="btn-row end"><button data-free class="btn btn-quiet" value="no" autofocus>취소</button><button data-free class="btn btn-go" value="yes">로봇 움직이기</button></form>
   </dialog>
-  <dialog id="jog" aria-labelledby="jog-title">
-    <h2 id="jog-title">카메라 화면 보며 자리 정하기</h2>
-    <div id="jog-start">
-      <p>시작하면 <strong>손끝이 작업대 위 약 16 cm까지 곧게 내려옵니다.</strong> 그 뒤에는 키를 한 번 누를 때마다 정한 거리만큼 움직입니다. 작업대 위 물건에 닿는지는 프로그램이 보지 않으니 로봇을 보면서 누르세요.</p>
-      <label class="estop"><input type="checkbox" id="jog-ok"><span>비상정지 버튼 옆에 사람이 있고, 로봇 주변과 그리퍼 아래에 아무것도 없습니다.</span></label>
-    </div>
-    <div id="jog-live" hidden>
-      <svg id="jog-view" viewBox="0 0 1280 1024" role="img" aria-label="손목 카메라 화면. 십자가 손끝이 내려갈 자리"><image id="jog-photo" width="1280" height="1024"/><g id="jog-marks"></g></svg>
-      <div id="jog-side">
-        <p id="jog-at" style="font-size: 1.15rem; font-weight: 700"></p>
-        <p><kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> 화면 방향으로 이동<br><kbd>W</kbd> 올리기 <kbd>S</kbd> 내리기</p>
-        <p class="field"><label for="jog-step">한 번에</label><select id="jog-step" data-free><option value="1">1 mm</option><option value="5">5 mm</option><option value="10" selected>10 mm</option></select></p>
-        <p>십자가 원하는 곳에 오면 누르세요.</p>
-        <button type="button" data-free class="btn" data-teach="pick">여기를 잡을 자리로</button>
-        <button type="button" data-free class="btn" data-teach="put">여기를 놓을 자리로</button>
-        <button type="button" data-free class="btn" data-teach="other">여기를 보관할 곳으로</button>
-        <p class="hint">십자는 손끝이 곧게 내려가 작업대에 닿을 자리입니다.</p>
-      </div>
-    </div>
-    <p id="jog-say" class="why" role="status"></p>
-    <div class="btn-row end"><button type="button" data-free id="jog-stay" class="btn btn-quiet">취소</button><button type="button" data-free id="jog-go" class="btn btn-go">로봇 연결하고 시작</button></div>
-  </dialog>
-  <div id="moving" class="moving" role="alert" hidden><p><strong>로봇이 움직입니다.</strong> 이 화면으로는 멈출 수 없습니다. 멈추려면 <strong>펜던트 비상정지</strong>를 누르세요.<br><span id="now"></span></p></div>
+  <dialog id="shot" aria-labelledby="shot-title"><h2 id="shot-title"></h2><img id="shot-img" alt="이 작업의 사진"><p id="shot-why"></p><form method="dialog" class="btn-row end"><button data-free class="btn">닫기</button></form></dialog>
   <script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>
   <script type="module" src="tray.js"></script>
 </body>

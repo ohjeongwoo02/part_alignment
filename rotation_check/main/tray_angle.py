@@ -403,6 +403,8 @@ FEATURE, SLOPE = ("cut", "gap", "dir", "period", "face_z", "area"), ("tilt", "lo
 
 def save_feature(path: Path, reg: dict) -> None:
     keep = {n: float(reg[n]) for n in FEATURE + (SLOPE if "tilt" in reg else ("edge",) if "edge" in reg else ()) + (("top",) if "top" in reg else ())}
+    if "goal" in reg:
+        keep["goal"] = float(reg["goal"])
     if "hull" in reg:
         keep["hull"] = np.round(reg["hull"], 3).tolist()
     if "edge" in reg:
@@ -414,7 +416,7 @@ def save_feature(path: Path, reg: dict) -> None:
 def load_feature(path: Path) -> dict:
     try:
         reg = json.loads(path.read_text(encoding="utf-8"))
-        if "top" in reg and not math.isfinite(reg["top"]):
+        if not all(math.isfinite(reg[n]) for n in ("top", "goal") if n in reg):
             raise ValueError
         if "tilt" in reg:
             if not reg["photo"] or not all(math.isfinite(reg[n]) for n in FEATURE + SLOPE):
