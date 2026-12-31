@@ -7,3 +7,8 @@ vision/target.json
 robot/base_target.json
 robot/eye_in_hand_*.json
 robot/handeye/
+# DB 접속 정보. 비밀번호가 들어 있다
+main/db.json
+*.db
+# 이 셀에서 잰 집는 중심
+main/tray_fix.json

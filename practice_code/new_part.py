@@ -3,17 +3,18 @@
 실행: python new_part.py 이름 파지번호 [같은모양각도]
       예) python new_part.py bracket 8         앞뒤가 다른 부품
           python new_part.py plate 8 180       180° 돌려도 같은 모습인 부품
-준비: 로봇이 홈 자세, 작업대에 부품 하나만, 앞이 로봇 +X(사진의 흰 화살표 쪽)를 보게 놓는다. JRT GUI에 파지번호를 먼저 저장한다.
+준비: 로봇이 홈 자세, 작업대에 부품 하나만, 앞이 각도기 용지의 0° 화살표(사진의 흰 화살표) 쪽을 보게 놓는다. JRT GUI에 파지번호를 먼저 저장한다.
 """
 
 import json
+import math
 import os
 import sys
 
 import cv2
 
 import anypart
-from pick_align import CODE, HERE, Eye, Stop, open_camera
+from pick_align import CODE, FRONT_DEG, HERE, Eye, Stop, open_camera
 from part_angle import CannotMeasure, heights
 
 
@@ -42,8 +43,9 @@ def main() -> None:
         if not len(edge):
             raise Stop("부품 모양을 보지 못했습니다.")
         x, y = anypart.middle(t["px"], t["py"], t["h"])
+        c, s = math.cos(math.radians(FRONT_DEG)), math.sin(math.radians(FRONT_DEG))  # 용지의 0° 화살표 방향
         out, z = shot[0].copy(), eye.table_z(x, y) + body
-        cv2.arrowedLine(out, eye.to_pixel(x, y, z), eye.to_pixel(x + 45, y, z), (255, 255, 255), 8, cv2.LINE_AA)
+        cv2.arrowedLine(out, eye.to_pixel(x, y, z), eye.to_pixel(x + 45 * c, y + 45 * s, z), (255, 255, 255), 8, cv2.LINE_AA)
         photo = HERE / "captures" / f"new_{name}.png"
         photo.parent.mkdir(exist_ok=True)
         cv2.imencode(".png", out)[1].tofile(photo)
@@ -53,7 +55,8 @@ def main() -> None:
         print(f"크기 {size[0]:.0f} x {size[1]:.0f} mm, 몸통 높이 {body:.0f} mm, 맨 위 {top:.0f} mm\n사진: {photo}")
         if input("부품 앞이 흰 화살표 쪽을 똑바로 보고 있으면 y > ").strip().lower() != "y":
             raise Stop("저장하지 않았습니다. 돌려 놓고 다시 하세요.")
-        anypart.save_ref(name, t["px"] - x, t["py"] - y, t["h"], preset, period)
+        dx, dy = t["px"] - x, t["py"] - y
+        anypart.save_ref(name, c * dx + s * dy, -s * dx + c * dy, t["h"], preset, period)
         print(f"등록했습니다: {name}, 파지 {preset}번")
     except (Stop, CannotMeasure) as e:
         print("멈춤:", e)
