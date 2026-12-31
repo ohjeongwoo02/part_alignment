@@ -172,7 +172,7 @@ class App:
     def image_path(self, name: str) -> Path | None:
         if name.startswith("work_"):
             return history.photo_path(self.root / "main", name[5:])
-        return self.root / "main" / "captures" / f"{name}.png" if name in ("tray", "tray_map", "tray_after") else None
+        return self.root / "main" / "captures" / f"{name}.png" if name in ("tray", "tray_map", "tray_after", "tray_slot") else None
 
 
 GET_ROUTES = {"/api/tray": lambda app, body: app.tray.state(body), "/api/tray/cloud": lambda app, body: app.tray.cloud(body), "/api/teach": lambda app, body: app.live.state(body), "/api/connect": App.connected, "/api/parts": lambda app, body: app.tray.parts(body), "/api/history": lambda app, body: history.read(app.root / "main", app.tray._place()["tol"])}

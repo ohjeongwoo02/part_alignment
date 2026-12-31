@@ -35,6 +35,7 @@ SHIFT_MM = 1.6  # 중심을 무게중심에서 이만큼까지 옮겨 본다
 HALF_SAME = 0.9  # 반 바퀴 돌린 모양과 이만큼 같으면 앞뒤를 구분할 수 없는 부품으로 본다
 FACE_TOL_MM, FACE_SEEN, FACE_GAP = 2.5, 0.3, 0.3  # measure_outline: 특이점 면의 높이 차이(mm), 보여야 하는 비율, 다른 방향보다 더 보여야 하는 비율. 12/30 실제 사진에서 맞는 방향은 0.52 이상, 틀린 방향은 0 이하였다
 FIT_NEAR, ROUND_MM, SIZE_TOL_MM = 0.15, 0.6, 1.5  # 함께 볼 테두리 점수 차이, 테두리 반지름의 흔들림이 이보다 작으면 둥근 부품, 윗면 반지름 차이
+PARTIAL_MIN = 0.96  # 가장자리가 안 찍힌 곳에 걸친 부품은 윗면 테두리가 이만큼은 맞아야 각도를 믿는다. 25픽셀 가리면 0.93 아래이고 각도가 2.4°까지 틀렸다
 RIVAL_GAP = 0.05  # 두 번째로 잘 맞는 방향과 점수 차이가 이보다 작으면 정하지 않는다
 
 OTHER_SCORE = 0.6  # 일치 점수가 이보다 낮아야 등록한 부품이 아니라고 본다. 커넥터가 가려진 가상 스텝모터는 0.68 이상이었다
@@ -422,6 +423,22 @@ def save_feature(path: Path, reg: dict) -> None:
     path.write_text(json.dumps({**keep, "photo": reg.get("photo", "")} if "tilt" in reg or "edge" in reg else {**keep, "photo": reg.get("photo", ""), "radii": reg["radii"].tolist(), "rings": np.round(reg["rings"], 2).tolist(), "seen": reg["seen"].astype(int).tolist()}, ensure_ascii=False), encoding="utf-8")
 
 
+def square_dir(hull: np.ndarray, toward: float) -> float:
+    """네모난 몸통이면 앞 방향을 가장 가까운 옆면에 수직이 되게 맞춘다. 커넥터는 작아서 누른 면만 보고 정한 방향이 1° 넘게 틀리기도 한다(12/31 모터 1.2°)."""
+    turn, h = np.arange(STEPS) * 2 * math.pi / STEPS, hull - hull.mean()
+    wave = (h * np.exp(-4j * turn)).sum() * 2 / STEPS  # 네 모서리가 만드는 물결의 크기와 자리
+    off = (math.degrees(-np.angle(wave) / 4) + 45 - toward + 45) % 90 - 45
+    return wrap(toward + off) if abs(wave) > 1.0 and abs(off) < 5 else toward
+
+
+def outline_points(reg: dict, deg: float, x: float, y: float, high: float) -> np.ndarray:
+    """등록한 윗면을 잰 자리와 각도로 옮긴 점들(x, y, 높이). 0.4 mm 간격이다."""
+    gx, gy = (q.ravel() for q in np.meshgrid(*[np.arange(-40, 40.1, 0.4)] * 2))
+    turn = (np.degrees(np.arctan2(gy, gx)) - (deg - reg["dir"])) % 360
+    on = np.hypot(gx, gy) <= np.interp(turn, np.arange(STEPS) * 360 / STEPS, reg["hull"], period=360)
+    return np.c_[x + gx[on], y + gy[on], np.full(on.sum(), high)]
+
+
 def load_feature(path: Path) -> dict:
     try:
         reg = json.loads(path.read_text(encoding="utf-8"))
@@ -447,6 +464,7 @@ def load_feature(path: Path) -> dict:
             reg["hull"] = np.array(reg["hull"], float)
             if reg["hull"].shape != (STEPS,) or not np.isfinite(reg["hull"]).all():
                 raise ValueError
+            reg["dir"] = square_dir(reg["hull"], reg["dir"])
         if reg["rings"].shape != (len(reg["radii"]), STEPS) or reg["seen"].shape != reg["rings"].shape or not all(math.isfinite(reg[n]) for n in FEATURE):
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError):
@@ -493,6 +511,8 @@ def measure(reg: dict, part: dict) -> dict:
         return out if part["why"] and not part.get("partial") else shape_fit.measure(reg, part, out | {"why": ""})
     if "edge" in reg:
         return out if part["why"] else measure_edge(reg, part, out)
+    if part.get("partial") and "hull" in reg:  # 가장자리만 가렸으면 재 본다. 윗면 크기와 테두리, 특이점을 모두 따로 확인하므로 정말 가렸으면 거기서 걸린다(12/31 모터)
+        part, out = part | {"why": ""}, out | {"why": ""}
     body = None if part["why"] else cut_body(part, reg["cut"])
     if body is None:
         return out | {"why": out["why"] or "등록한 부품보다 낮습니다", "differs": not out["why"]}
@@ -500,7 +520,10 @@ def measure(reg: dict, part: dict) -> dict:
     if "tilt" in reg:
         return measure_slope(reg, part, out)
     if "hull" in reg:
-        return measure_outline(reg, part, body, out)
+        got = measure_outline(reg, part, body, out)
+        if part.get("partial") and got["deg"] is not None and got["score"] < PARTIAL_MIN:
+            return got | {"deg": None, "why": f"가장자리가 가려 윗면 모양이 {math.floor(got['score'] * 100)}%만 맞습니다(가린 부품의 기준 {PARTIAL_MIN * 100:.0f}%)"}
+        return got
     ref = (reg["rings"], reg["seen"])
     if reg["period"] == 180:  # 등록할 때처럼 중심을 맞춘다. 다른 부품에 쓰면 네모난 몸통이 90° 틀린 방향에도 맞는다(가상 스텝모터에서 확인)
         scores, _ = settle(ref, part, body, reg["radii"], lambda s: float(s.max()))
@@ -524,6 +547,8 @@ def is_other(reg: dict, part: dict, result: dict) -> bool:
         return False
     if "shape" in reg:
         return bool(result.get("differs")) and not part.get("partial")
+    if part.get("partial"):
+        return False
     return bool(result.get("differs")) or ("top" in reg and abs(part["top"] - reg["top"]) > OTHER_TOP_MM)
 
 

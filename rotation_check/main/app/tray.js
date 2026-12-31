@@ -164,7 +164,7 @@ function setScreen(name) {
 }
 $("#tabs").addEventListener("click", (e) => data && e.target.dataset.view && setScreen(e.target.dataset.view));
 
-const offText = (c) => (!c ? "확인하는 중" : c.deg === null ? "각도 확인 못 함" : `${Math.abs(c.off) <= data.place.tol ? "방향 맞음" : "방향 불량"}, 오차 ${Math.abs(c.off).toFixed(1)}°${c.redo ? `, ${c.redo}번 다시 맞춤` : ""}`);
+const offText = (c) => (!c ? "확인하는 중" : c.deg === null ? `각도를 못 잼${c.why ? `: ${safe(c.why)}` : ""}` : `${Math.abs(c.off) <= data.place.tol ? "방향 맞음" : "방향 불량"}, 오차 ${Math.abs(c.off).toFixed(1)}°${c.redo ? `, ${c.redo}번 다시 맞춤` : ""}`);
 const nearest = (r) => data.cells.reduce((best, c, i) => (Math.hypot(c.x - r.x_mm, c.y - r.y_mm) < Math.hypot(data.cells[best].x - r.x_mm, data.cells[best].y - r.y_mm) ? i : best), 0);
 
 // 트레이 네 칸, 놓는 자리, 보관할 곳. 칸 그림은 찍은 사진을 칸 크기로 자른 것이다
@@ -176,18 +176,27 @@ function drawCells() {
     const [r, i] = at[n][0] ?? [], more = at[n].length > 1 ? `<small>이 칸에 ${at[n].length}개가 있습니다</small>` : "";
     if (!data.photo) return '<article class="cell blank"><p>아직 찍지 않음</p></article>';
     if (!r) return `<article class="cell blank"><p>비어 있음</p></article>`;
-    if (r.reject) return `<article class="cell blank"><p>방향 불량<small>보관할 곳으로 뺌</small></p></article>`;
-    if (moved(r)) return `<article class="cell blank"><p>${r.other ? "따로 뺌<small>등록한 부품이 아님</small>" : `정렬 끝<small>${turnText(wrap(data.reg.goal - r.deg, data.reg.period))} 돌림</small><small>${offText(r.check)}</small>`}</p></article>`;
+    if (r.reject) return `<article class="cell blank"><p>${r.check?.deg == null ? "각도를 못 잼" : "방향 불량"}<small>보관할 곳으로 뺌</small></p></article>`;
+    if (moved(r)) return `<article class="cell blank"><p>${r.other ? r.unsure ? "따로 뺌<small>각도를 못 잼</small>" : "따로 뺌<small>등록한 부품이 아님</small>" : `정렬 끝<small>${turnText(wrap(data.reg.goal - r.deg, data.reg.period))} 돌림</small><small>${offText(r.check)}</small>`}</p></article>`;
     const [kind, text] = !data.reg ? ["found", "각도를 재려면 부품을 고르세요"] : r.deg !== null ? ["found", `${name} ${deg(r.deg)}`] : r.is_other ? ["miss", r.seems ? `다른 부품: ${safe(r.seems)}` : "모르는 물건"] : r.over ? ["miss", "각도를 못 잼"] : ["found", "위에서 다시 찍어 확인"];
     const fit = !data.reg || r.score === null || r.score === undefined ? "" : `<small>${r.seems && r.like ? `${safe(r.seems)} ${Math.round(r.like * 100)}% 일치, ` : ""}${name} ${Math.round(r.score * 100)}% 일치</small>`;
     const wait = r.deg === null && !r.is_other && r.why ? `<small>${safe(r.why)}</small>` : "";
     return `<article class="cell ${doing === i ? "now" : kind}" title="${safe(r.why || r.left || "")}"><svg viewBox="${c.box.join(" ")}" preserveAspectRatio="xMidYMid slice"><image href="${stamp("/api/image/tray")}" width="1280" height="1024"/></svg><p>${text}${fit}${wait}${more}</p></article>`;
   }).join("");
-  const put = list.findLast((r) => r.slot), full = data.used.length > 0, stored = list.find((r) => r.other), bin = $("#other-cell"), spot = $("#put-cell");
-  spot.className = `cell put${put?.check && (put.check.deg === null || Math.abs(put.check.off) > data.place.tol) ? " bad" : ""}${put && data.after ? "" : " blank"}`;
-  spot.innerHTML = `${put && data.after ? `<img src="${stamp("/api/image/tray_after")}" alt="놓은 뒤 사진">` : ""}<p>놓는 자리<small>${put ? offText(put.check) : full ? "부품이 있음" : "비어 있음"}</small></p>`;
+  const put = list.findLast((r) => r.slot), full = data.used.length > 0, look = put && data.slot_seen, gone = look && !look.full, stored = list.find((r) => r.other), bin = $("#other-cell"), spot = $("#put-cell");
+  spot.className = `cell put${!gone && put?.check && (put.check.deg === null || Math.abs(put.check.off) > data.place.tol) ? " bad" : ""}${put && data.after ? "" : " blank"}`;
+  spot.innerHTML = `${put && data.after ? `<img src="${stamp(look ? "/api/image/tray_slot" : "/api/image/tray_after")}" alt="놓는 자리 사진">` : ""}<p>놓는 자리<small>${gone ? `비었음. 방금 놓은 것: ${offText(put.check)}` : put ? offText(put.check) : full ? "부품이 있음" : "비어 있음"}</small></p>`;
   bin.className = "cell bin blank";
   bin.innerHTML = `<p>따로 빼는 통<small>${!data.place.other ? "쓰지 않음" : stored ? "방금 넣었음" : "계속 넣음"}</small></p>`;
+}
+
+// 사람이 손을 넣어야 할 때와 넣으면 안 될 때를 한 문장에 섞지 않는다
+function bannerText() {
+  const text = data.running;
+  if (data.halt) return `이번 부품까지 하고 멈춥니다. ${text}`;
+  if (text.includes("놓은 부품을 치우면")) return `${text.split("놓은 부품을 치우면")[0]}로봇이 멈춰 기다리고 있어요. 놓은 부품을 치워 주세요. 손을 빼면 2초 뒤 이어서 움직입니다`;
+  if (/손을 (빼면|넣지)/.test(text)) return text;
+  return `정렬하는 중이에요. 작업 범위에 손을 넣지 마세요. ${text}`;
 }
 
 // 로봇이 하는 일의 이름으로 다섯 단계 가운데 어디인지 정한다
@@ -206,7 +215,7 @@ function drawWork() {
   $("#a-last").textContent = r?.check && r.check.deg !== null ? deg(g.goal + r.check.off) : "—";
   [...$("#five").children].forEach((li, i) => { li.className = i + 1 === now ? "now" : all || (now && i + 1 < now) ? "done" : ""; });
   $("#banner").className = `banner${data.running ? " on" : ""}`;
-  $("#banner").textContent = data.running ? `${data.halt ? "이번 부품까지 하고 멈춥니다" : "정렬하는 중이에요. 작업 범위에 손을 넣지 마세요"}. ${data.running}` : "로봇이 멈춰 있습니다. 급하게 멈출 때는 항상 펜던트 비상정지를 누르세요.";
+  $("#banner").textContent = data.running ? bannerText() : "로봇이 멈춰 있습니다. 급하게 멈출 때는 항상 펜던트 비상정지를 누르세요.";
   drawCells();
 }
 
@@ -248,9 +257,14 @@ try { $("#redo").value = redoCount(localStorage.getItem("redo")); } catch { /* �
 $("#redo").addEventListener("change", () => { $("#redo").value = redoCount($("#redo").value); try { localStorage.setItem("redo", $("#redo").value); } catch { /* 위와 같다 */ } });
 
 // 로봇 속도도 이 브라우저에 기억해 둔다. 비었거나 범위를 벗어나면 가까운 값으로 바꾼다
-const speedOf = (v) => { const [low, top] = data?.speed_range ?? [20, 60]; return v === "" || v === null || !Number.isFinite(Number(v)) ? top : Math.min(top, Math.max(low, Math.round(Number(v)))); };
-try { $("#speed").value = speedOf(localStorage.getItem("speed")); } catch { /* 기억하지 못해도 그대로 쓴다 */ }
-$("#speed").addEventListener("change", () => { $("#speed").value = speedOf($("#speed").value); try { localStorage.setItem("speed", $("#speed").value); } catch { /* 위와 같다 */ } });
+const speedOf = (v) => { const [low, top] = data?.speed_range ?? [20, 60]; return v === "" || v === null || !Number.isFinite(Number(v)) ? Math.min(60, top) : Math.min(top, Math.max(low, Math.round(Number(v)))); };
+function loadSpeed() { // 상한은 서버(robot.json)에서 오므로 받은 뒤에 채운다. 먼저 채우면 상한을 올려도 60으로 깎인다
+  try { $("#speed").value = speedOf(localStorage.getItem("speed")); } catch { $("#speed").value = speedOf(null); }
+}
+$("#speed").addEventListener("change", () => {
+  const asked = Number($("#speed").value), top = data?.speed_range[1] ?? 60;
+  if (asked > top) notice("warn", `로봇 속도는 ${top} mm/s까지만 됩니다`, `${asked}을 넣어서 ${top}으로 바꿨습니다. 상한은 robot 폴더의 robot.json에 있는 speed_max_mm_s입니다.`);
+  $("#speed").value = speedOf($("#speed").value); try { localStorage.setItem("speed", $("#speed").value); } catch { /* 위와 같다 */ } });
 
 // 시작: 찍기 → 할 일 보여 주기 → 승낙을 받으면 로봇이 움직인다
 $("#run").addEventListener("click", () => work(false));
@@ -277,7 +291,7 @@ const work = (center) => guarded(async () => {
     const now = await api("/api/tray");
     if (now.ok) {
       missed = 0;
-      const mark = JSON.stringify([now.done, now.after, now.results.map((r) => [r.x_mm, r.deg, r.slot, r.other, r.check])]); // 사진이 새로 생겼을 때만 그림을 다시 읽는다
+      const mark = JSON.stringify([now.done, now.after, now.slot_seen, now.results.map((r) => [r.x_mm, r.deg, r.slot, r.other, r.check])]); // 사진이 새로 생겼을 때만 그림을 다시 읽는다
       if (mark !== seen) shotAt = Date.now();
       seen = mark;
       show(now);
@@ -439,8 +453,8 @@ $("#connect").addEventListener("click", () => guarded(checkLinks));
   }
 })();
 
-const UNIT = { preset: "번", tol: "±°" }, BOX = { tip: "#place-common", dz: "#place-common", preset: "#place-common", tol: "#place-tol", x: "#place-xy", y: "#place-xy", other_x: "#place-xy", other_y: "#place-xy", other_dz: "#place-xy" };
-const NAME = { tip: "집는 손끝 높이", dz: "놓는 높이", preset: "파지 번호", tol: "허용 오차", x: "놓을 자리 X", y: "놓을 자리 Y" };
+const UNIT = { preset: "번", tol: "±°", base: "°" }, BOX = { tip: "#place-common", dz: "#place-common", preset: "#place-common", tol: "#place-tol", base: "#place-tol", x: "#place-xy", y: "#place-xy", other_x: "#place-xy", other_y: "#place-xy", other_dz: "#place-xy" };
+const NAME = { tip: "집는 손끝 높이", dz: "놓는 높이", preset: "파지 번호", tol: "허용 오차", base: "0° 기준 보정", x: "놓을 자리 X", y: "놓을 자리 Y" };
 const placeBody = () => Object.fromEntries([...document.querySelectorAll("#setup [name]")].map((el) => [el.name, el.value === "" ? null : Number(el.value)]));
 const unsaved = () => document.querySelector("#place-tol input") && Object.entries(placeBody()).some(([key, value]) => value !== data.place[key]);
 function fillPlace(force) {
@@ -708,7 +722,11 @@ function show(next, refill) {
   $("#files").hidden = $("#save-todo").hidden = !data.real;
   if (!$("#fake").options.length) $("#fake").replaceChildren(...data.fakes.map((n) => new Option(n)));
   fillPlace(refill);
-  [$("#speed").min, $("#speed").max] = data.speed_range;
+  if ($("#speed").max !== String(data.speed_range[1]) || !$("#speed").dataset.ready) {
+    [$("#speed").min, $("#speed").max] = data.speed_range;
+    $("#speed").dataset.ready = "1";
+    loadSpeed();
+  }
   $("#speed-hint").textContent = `로봇 속도는 ${data.speed_range.join("~")} mm/s까지 넣을 수 있습니다.`;
   $("#full").hidden = !data.used.length || !!data.running || page !== "work";
   $("#slots").textContent = "놓을 자리에 부품이 있습니다";
