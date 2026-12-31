@@ -161,3 +161,29 @@ tr.ok .res { color: var(--green); } tr.bad td { background: var(--red-bg); } tr.
 @media (max-width: 1150px) { #setup { grid-template-columns: repeat(2, minmax(0, 1fr)); } #setup > section:nth-of-type(3) { grid-column: 1 / -1; } #work { grid-template-columns: minmax(0, 1fr) 20rem; } .kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); row-gap: 0.7rem; } .kpis div:nth-child(5) { border-left: 0; } }
 @media (max-width: 860px) { #work, #manage, #setup, .teach-grid, .map-grid { grid-template-columns: minmax(0, 1fr); } .totals { grid-template-columns: repeat(2, minmax(0, 1fr)); } .screen { max-height: none; min-height: 0; } }
 @media (max-width: 520px) { .page, .messages, .top { padding-inline: 1rem; } .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .kpis div { border: 0 !important; } #cells { grid-template: none; } #tray-cells { grid-row: auto; aspect-ratio: 1; } .screen { aspect-ratio: auto; height: auto; } }
+
+/* 부품 등록 전용 화면: 사진을 창에 꽉 차게 보여 준다 */
+body.enrolling { overflow: hidden; }
+body.enrolling #enroll { position: fixed; inset: 0; z-index: 40; border-radius: 0; padding: 1rem 1.5rem; overflow: auto; background: var(--ground); display: grid; grid-template-columns: minmax(0, 1fr) 24rem; grid-template-rows: auto minmax(0, 1fr); gap: 0.5rem 1.5rem; }
+body.enrolling #enroll > h2 { grid-column: 1 / -1; margin: 0; } body.enrolling #parts { display: none; }
+body.enrolling #stage-here { grid-area: 2 / 1; margin: 0 !important; min-height: 0; }
+body.enrolling #stage-here .view { height: 100%; box-sizing: border-box; display: flex; flex-direction: column; }
+body.enrolling #stage-here .screen { flex: 1; min-height: 0; max-height: none; aspect-ratio: auto; overflow: hidden; }
+body.enrolling #photo { transform-origin: 0 0; }
+body.enrolling #newpart { grid-area: 2 / 2; align-content: start; background: #fff; border: 0; border-radius: 8px; margin: 0; padding: 1.2rem; overflow: auto; gap: 0.9rem; }
+body.enrolling #newpart h3 { margin: 0; } body.enrolling #shoot-reg { width: 100%; min-height: 3.5rem; font-size: 1.15rem; }
+body.enrolling .messages { position: fixed; z-index: 50; top: 0.6rem; right: 1.5rem; width: min(40rem, 60vw); padding: 0; margin: 0; }
+@media (max-width: 860px) { body.enrolling #enroll { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(20rem, 60vh) auto; } body.enrolling #newpart { grid-area: 3 / 1; } }
+
+/* 관리: 작업 하나의 자세한 기록 */
+#shot { width: min(68rem, 94vw); max-width: none; }
+.shot-more { display: grid; grid-template-columns: minmax(16rem, 2fr) 3fr; gap: 1rem; align-items: start; margin: 0.8rem 0; }
+.shot-steps { max-height: 24rem; overflow: auto; }
+.shot-more th, .shot-more td { text-align: left; padding: 0.35rem 0.5rem; height: auto; white-space: normal; border-bottom: 1px solid #d6dde2; }
+#shot #shot-img { max-height: 40vh; width: auto; max-width: 100%; }
+@media (max-width: 800px) { .shot-more { grid-template-columns: 1fr; } }
+
+/* DB */
+.db-say { font-weight: 700; padding: 0.6rem 0.9rem; border-radius: 6px; background: #edf1f5; overflow-wrap: anywhere; }
+.db-say.on { background: var(--green-bg); color: #07503b; } .db-say.off { background: var(--red-bg); color: #7f1d18; }
+#db .chips { margin-bottom: 0.7rem; } #db td, #db th { white-space: nowrap; }

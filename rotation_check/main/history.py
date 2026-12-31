@@ -49,10 +49,11 @@ def _num(text: str) -> float | None:
 
 def read(main_dir: Path, tol: float) -> dict:
     """새것부터. result는 ok(양품), bad(방향 불량), other(모르는 물건), unseen(놓았지만 확인 못 함), fail(옮기지 못함)이다."""
-    runs, steps = {}, _rows(main_dir / FILES[1])
+    runs, detail, steps = {}, {}, _rows(main_dir / FILES[1])
     for time in {r["시각"] for r in steps if r["단계"].startswith(RUN_STEP)}:
         mine = [r for r in steps if r["시각"] == time]
         start = next(i for i, r in enumerate(mine) if r["단계"].startswith(RUN_STEP))
+        detail[time] = [[r["단계"], _num(r["걸린 시간_s"]) or 0.0] for r in mine]
         runs[time] = sum(_num(r["걸린 시간_s"]) or 0.0 for r in mine[start:])
     out = []
     for r in _rows(main_dir / FILES[0]):
@@ -65,11 +66,13 @@ def read(main_dir: Path, tol: float) -> dict:
         result = "other" if slot == "보관할 곳" else "fail" if not slot else "unseen" if off is None else "ok" if abs(off) <= tol else "bad"
         turn = None if first is None or goal is None or not slot else (goal - first + 180) % 360 - 180
         photo = photo_path(main_dir, _short(r["시각"]))
-        out.append({"time": r["시각"], "name": r["등록 이름"], "turn": turn, "first": first, "last": _num(r["놓은 뒤 각도_deg"]), "off": off, "dist": _num(r["위치 차이_mm"]), "result": result, "why": r["이유"], "run": time,
+        out.append({"time": r["시각"], "name": r["등록 이름"], "turn": turn, "first": first, "last": _num(r["놓은 뒤 각도_deg"]), "off": off, "dist": _num(r["위치 차이_mm"]), "result": result, "why": r["이유"], "run": time, "n": r["번호"], "x": _num(r["x_mm"]), "y": _num(r["y_mm"]), "score": _num(r["일치 점수"]), "where": r["찍은 자리"], "slot": slot, "goal": goal,
+                    "redo": sum(name.startswith(f"{r['번호']}번: 다시 맞추기") for name, _ in detail[time]),
                     "photo": _short(r["시각"]) if photo and photo.exists() else ""})
     for r in out:  # 한 번에 여럿 옮겼으면 옮긴 개수로 나눈다
         r["s"] = runs[r["run"]] / max(1, sum(q["run"] == r["run"] and q["result"] != "fail" for q in out))
-    return {"ok": True, "tol": tol, "rows": out[::-1]}
+        r["s"] = round(r["s"], 2)
+    return {"ok": True, "tol": tol, "rows": out[::-1], "steps": detail}
 
 
 def clear(main_dir: Path, body: dict) -> dict:

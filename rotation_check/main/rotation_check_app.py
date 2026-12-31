@@ -10,10 +10,13 @@
 각도 계산은 tray_angle.py, 로봇 이동은 tray_run.py가 한다.
 """
 
+import atexit
 import importlib.util
 import json
+import os
 import sys
 import threading
+import time
 import traceback
 import webbrowser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -24,6 +27,7 @@ from urllib.parse import urlparse
 
 import numpy as np
 
+import db_link
 import history
 import pick_engine
 import teach_live
@@ -76,6 +80,8 @@ class App:
         self.run_all = _load(self.root / "gripper" / "2_run_all.py", "_main_app_run_all")
         self.tray = tray_run.Tray(self)
         self.live = teach_live.Live(self)
+        self.db = db_link.Link(real)
+        atexit.register(self.tray._close_camera)
 
     def _robot(self):
         robot_io = pick_engine.load_robot_io(self.root)
@@ -110,6 +116,15 @@ class App:
         _confirmed(body)
         return self.tray.run(body)
 
+    def db_state(self, name: str = "") -> dict:
+        return self.db.state(self.root / "main", self.tray._place()["tol"], name)
+
+    def db_graph(self) -> dict:
+        try:
+            return self.db.graph(self.root / "main", self.tray._place()["tol"])
+        except Exception as e:  # noqa: BLE001 이유를 화면에 보인다
+            return {"ok": False, "reason": f"DB에서 읽지 못했습니다: {e}"}
+
     def connected(self, _body: dict) -> dict:
         """로봇과 카메라에 이어지는지. 화면이 몇 초마다 묻는다. 로봇은 움직이지 않는다. 장비를 쓰는 중이면 건드리지 않고 마지막 값을 준다."""
         if not self.real:
@@ -130,6 +145,8 @@ class App:
             robot_io.read_now(True, limits)
         except (robot_io.SafetyError, SystemExit, OSError) as e:
             robot = str(e) or "로봇이 답하지 않습니다."
+        if self.tray.camera is not None:  # 이미 이어져 있다
+            return {"ok": True, "robot": robot, "camera": "", "note": ""}
         try:
             from mecheye.area_scan_3d_camera import Camera
 
@@ -233,7 +250,11 @@ class Handler(SimpleHTTPRequestHandler):
             self._send(403, {"ok": False, "reason": "이 컴퓨터의 주소(127.0.0.1)로만 열 수 있습니다."})
             return
         path = urlparse(self.path).path
-        if path in GET_ROUTES:
+        if path == "/api/db" or path.startswith("/api/db/") and path[8:] in db_link.VIEWS:
+            self._call(lambda app, _body: app.db_state(path[8:]), {}, locked=False)
+        elif path == "/api/db/graph":
+            self._call(lambda app, _body: app.db_graph(), {}, locked=False)
+        elif path in GET_ROUTES:
             self._call(GET_ROUTES[path], {}, locked=False)
         elif path.startswith("/api/image/"):
             self._image(path.rsplit("/", 1)[-1])
@@ -306,10 +327,20 @@ def main() -> None:
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("앱을 끝냈습니다.")
-    finally:
-        server.app.live.close()
-        server.server_close()
+        pass
+    try:
+        server.app.tray.halt = True
+        if server.app.lock.locked():
+            print("로봇이 하던 부품까지 마치고 끝냅니다. 기다리지 않고 바로 끝내려면 Ctrl+C를 한 번 더 누르세요.")
+            while server.app.lock.locked():
+                time.sleep(0.2)
+        closing = threading.Thread(target=lambda: (server.app.live.close(), server.app.tray._close_camera()), daemon=True)
+        closing.start()
+        closing.join(5)  # 카메라가 답하지 않아도 창이 멈춰 있지 않게 한다
+    except KeyboardInterrupt:
+        pass
+    print("앱을 끝냈습니다.", flush=True)
+    os._exit(0)
 
 
 if __name__ == "__main__":

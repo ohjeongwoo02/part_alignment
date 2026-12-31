@@ -3,7 +3,7 @@
   jaw_choices   첫 턱을 둘 수 있는 각도(부품 방향 기준). 솟은 단자대 옆은 뺀다
   touch         한 각도에서 세 턱이 동시에 닿는 그리퍼 가운데와 점수
   search        각도를 훑어 점수가 가장 낮고 로봇이 갈 수 있는 것
-- 팀원의 pick_unknown.py(2026-12-30 개선판, 커밋 f3ecf3e)를 옮긴 것이다. 점수의 식과 비중은 같다. 그쪽을 고쳐도 여기는 바뀌지 않는다
+- 팀원의 pick_unknown.py(2026-12-30 개선판, 커밋 f3ecf3e, PR #11의 daeaf22)를 옮긴 것이다. 점수의 식과 비중은 같다. 그쪽을 고쳐도 여기는 바뀌지 않는다
 - 다르게 한 것: 그리퍼 치수는 gripper_io.py 값을 쓰고, 높이는 훑지 않고 화면에서 정한 손끝 높이만 본다
 - 점은 부품에서 찍힌 N×3(사진 좌표 X, Y와 작업대에서 잰 높이, mm). tip은 손가락 끝 높이
 - 접촉면 방향은 위에서 본 테두리로 어림한 것이다. 옆면을 직접 잰 값이 아니다
@@ -131,7 +131,7 @@ def touch(xyz: np.ndarray, starts, tip: float, jaw0: float, jaw: Jaw, axes: tupl
 def search(xyz: np.ndarray, mid: tuple[float, float], tip: float, angles: list[float], jaw: Jaw, build):
     """점수가 가장 낮은 build(jaw0, contact)의 결과. build는 충돌과 경로를 보고, 안 되면 ValueError를 낸다. 하나도 없으면 ValueError.
 
-    각도를 띄엄띄엄 훑고(점을 줄여서), 좋은 것 둘레를 자세히 본 뒤, 앞의 5개만 모든 점으로 다시 확인한다."""
+    각도를 띄엄띄엄 훑고(점을 줄여서), 좋은 것 둘레를 자세히 본 뒤, 앞의 5개부터 모든 점으로 다시 확인한다."""
     until, axes = time.monotonic() + SEARCH_SECONDS, object_axes(xyz)
     _, major, ratio, scale = axes
     turn = lambda a, b: abs((a - b + 60) % 120 - 60)
@@ -171,9 +171,9 @@ def search(xyz: np.ndarray, mid: tuple[float, float], tip: float, angles: list[f
     scan(coarse)
     near = {a for _, angle in sorted(ranked, key=lambda q: q[0].cost)[:5] for a in angles if turn(a, angle) <= 2}
     scan(sorted(near - set(coarse)))
-    ranked = sorted(ranked, key=lambda q: q[0].cost)[:5]
-    if not verify([(a, (c.x, c.y)) for c, a in ranked]):
-        verify([(a, middle) for a in coarse if a not in [b for _, b in ranked]])
+    ranked = [(a, (c.x, c.y)) for c, a in sorted(ranked, key=lambda q: q[0].cost)]
+    if not verify(ranked[:5]) and not verify([(a, middle) for a in coarse if a not in [b for b, _ in ranked[:5]]]):
+        verify(ranked[5:])  # 좋은 자리가 모두 막혔으면 이미 찾은 나머지 자리도 본다
     if best is None:
         raise ValueError(why or "시간 안에 잡을 자리를 찾지 못했습니다")
     return best[1]

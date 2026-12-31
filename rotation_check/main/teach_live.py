@@ -63,6 +63,7 @@ class Live:
         while not stop.is_set():
             camera = robot = None
             try:
+                self.app.tray._close_camera()  # 정렬이 열어 둔 카메라와 함께 쓸 수 없다
                 camera, take = self._connect_camera() if self.app.real else (None, lambda: self._take_fake(w))
                 limits = None
                 while not stop.is_set():
@@ -141,7 +142,7 @@ class Live:
         prev.parent.mkdir(exist_ok=True)
         prev.write_text(old, encoding="utf-8")
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        self.app.tray.job, self.app.tray.spots = {}, None
+        self.app.tray.job = {}
 
     def save(self, body: dict) -> dict:
         """지금 로봇 자세를 잡을 자세(pick), 놓을 자리(put), 보관할 곳(other)으로 저장한다."""

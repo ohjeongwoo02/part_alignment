@@ -10,6 +10,7 @@
 앱(rotation_check_app.py)이 부른다. 단독 실행: python tray_angle.py (뒤에 디스크, 고정자, 스텝모터, 경사블록, 물결블록, S자블록, 박스, 육각기둥을 붙이면 그것만)   가상 사진으로 자체 점검한다. 로봇과 카메라를 쓰지 않는다
 """
 
+import base64
 import json
 import math
 import sys
@@ -18,6 +19,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+import shape_fit
 from edge_line import measure_edge, register_edge
 from compare_angle import GRID, HALF, LOW_MM, MATCH_MIN, NEAR_CAMERA_MM, RISE_MM, SAME_SHAPE, STEPS, peak, read_rings, shape, table_frame, to_grid, wrap
 
@@ -90,7 +92,8 @@ def find_parts(depth: np.ndarray, k: dict, t: np.ndarray) -> dict:
             part["why"] = "깊이가 찍히지 않는 곳(사진 위아래 끝, 그리퍼 앞)에 걸쳤습니다"
         elif (up - low).max() > 2 * HALF * GRID - 4:
             part["why"] = "부품끼리 붙어 있거나 너무 커서 나누지 못했습니다"
-        else:
+        part["partial"] = not part["why"].startswith("부품") and bool(part["why"])  # 그리퍼 그림자에 끝만 가렸다. 모양 전체로 보는 방식은 보이는 곳만으로 잰다
+        if not part["why"] or part["partial"]:
             near = ((at == i) | ~others) & (np.abs(p[:, :2] - part["mid"]) < HALF * GRID).all(1)
             part["low"] = to_grid(p[near], part["mid"])
             cell = np.rint((p[near, :2] - part["mid"]) / GRID).astype(int) + HALF
@@ -410,6 +413,12 @@ def save_feature(path: Path, reg: dict) -> None:
     if "edge" in reg:
         keep["wide"] = np.round(reg["wide"], 3).tolist()
     path.parent.mkdir(exist_ok=True)
+    if "preset" in reg:
+        keep["preset"] = int(reg["preset"])
+    if "shape" in reg:  # 높이 지도는 0.01 mm 단위 그림으로 적는다
+        image = cv2.imencode(".png", np.rint(reg["shape"] * 100).clip(0, 65535).astype(np.uint16))[1]
+        path.write_text(json.dumps({**keep, "photo": reg.get("photo", ""), "shape": base64.b64encode(image.tobytes()).decode()}, ensure_ascii=False), encoding="utf-8")
+        return
     path.write_text(json.dumps({**keep, "photo": reg.get("photo", "")} if "tilt" in reg or "edge" in reg else {**keep, "photo": reg.get("photo", ""), "radii": reg["radii"].tolist(), "rings": np.round(reg["rings"], 2).tolist(), "seen": reg["seen"].astype(int).tolist()}, ensure_ascii=False), encoding="utf-8")
 
 
@@ -418,6 +427,11 @@ def load_feature(path: Path) -> dict:
         reg = json.loads(path.read_text(encoding="utf-8"))
         if not all(math.isfinite(reg[n]) for n in ("top", "goal") if n in reg):
             raise ValueError
+        if "shape" in reg:
+            image = cv2.imdecode(np.frombuffer(base64.b64decode(reg["shape"]), np.uint8), cv2.IMREAD_UNCHANGED)
+            if image is None or image.shape != (2 * shape_fit.A.HALF,) * 2 or not all(math.isfinite(reg[n]) for n in FEATURE):
+                raise ValueError
+            return reg | {"shape": image.astype(np.float32) / 100}
         if "tilt" in reg:
             if not reg["photo"] or not all(math.isfinite(reg[n]) for n in FEATURE + SLOPE):
                 raise ValueError
@@ -475,6 +489,8 @@ def measure_outline(reg: dict, part: dict, body: dict, out: dict) -> dict:
 def measure(reg: dict, part: dict) -> dict:
     """특이점이 베이스 X축에서 몇 도에 있는지. 못 재면 deg가 None이고 why에 이유가 있다. 모양이 등록한 부품과 확실히 다르면 differs도 True다."""
     out = {"x_mm": float(part["mid"][0]), "y_mm": float(part["mid"][1]), "deg": None, "score": None, "why": part["why"]}
+    if "shape" in reg:
+        return out if part["why"] and not part.get("partial") else shape_fit.measure(reg, part, out | {"why": ""})
     if "edge" in reg:
         return out if part["why"] else measure_edge(reg, part, out)
     body = None if part["why"] else cut_body(part, reg["cut"])
@@ -504,8 +520,10 @@ def measure(reg: dict, part: dict) -> dict:
 
 def is_other(reg: dict, part: dict, result: dict) -> bool:
     """못 잰 것이 등록한 부품이 아닌지. 가려져서 못 잰 것일 수 있으면 False다. 높이를 함께 저장하기 전에 등록한 것은 모양만 본다."""
-    if result["deg"] is not None or part["why"]:
+    if result["deg"] is not None or part["why"] and not part.get("partial"):
         return False
+    if "shape" in reg:
+        return bool(result.get("differs")) and not part.get("partial")
     return bool(result.get("differs")) or ("top" in reg and abs(part["top"] - reg["top"]) > OTHER_TOP_MM)
 
 
@@ -570,6 +588,8 @@ def snapshot(color: np.ndarray, scene: dict, part: dict, reg: dict) -> np.ndarra
 
 def height_picture(reg: dict) -> np.ndarray:
     """사진 없이 저장한 예전 등록용. 저장된 원둘레 높이를 위에서 본 그림으로 편다(밝을수록 높다). 사진처럼 위가 X+, 왼쪽이 Y+다."""
+    if "shape" in reg:
+        return shape_fit.picture(reg)
     v, u = np.mgrid[-150:151, -150:151] / 3.0  # 1 mm = 3픽셀
     ring, step = np.rint((np.hypot(u, v) - reg["radii"][0]) / 0.5).astype(int), np.rint(np.arctan2(-u, -v) / (2 * math.pi) * STEPS).astype(int) % STEPS
     index = np.searchsorted(reg["radii"], reg["radii"][0] + ring * 0.5).clip(0, len(reg["radii"]) - 1)
