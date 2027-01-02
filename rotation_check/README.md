@@ -14,10 +14,13 @@
 | `main/tray_run.py` | 집어서 돌려 놓는 경로, 로봇 이동, 놓은 뒤 확인 |
 | `main/teach_live.py` | 카메라 화면을 보며 위치 저장 |
 | `main/history.py` | 관리 화면에 줄 작업 이력 |
+| `main/db_link.py`, `align_db.py` | 작업 기록을 MariaDB에 넣는다 |
 | `main/app/tray.html`, `tray.css`, `tray.js` | 화면 |
 | `main/compare_angle.py` | 높이 지도 계산, 회전각 알고리즘 7가지 비교 |
 | `main/pick_engine.py`, `angle_check.py`, `look_shot.py` | 로봇 연결과 도달 검사, 카메라 자세 계산, 촬영 |
 | `main/paper_live.py` | 각도기 용지 맞춤 |
+| `main/calib.py` | 손목 카메라 보정 계산(`robot/0_handeye.py`가 부른다) |
+| `main/test_checks.py` | 로봇 없이 하는 점검: 값 검사, 「부품 없음」과 「집지 못함」 구분 |
 | `robot/` | 로봇 통신과 안전 검사, 카메라 보정 |
 | `gripper/`, `motion/`, `common/`, `vision/` | 그리퍼, 이동 경로, 로봇 모델, 카메라 촬영 |
 | `positions.md` | 집는 위치와 놓는 위치 좌표 |
@@ -26,13 +29,16 @@
 
 ## 설치
 
-Python 3.11, Windows에서 확인했다.
+Python 3.11 이상이 필요하다. 3.11, Windows에서 확인했다.
 
 ```
 git clone https://github.com/ohjeongwoo02/part_alignment.git
-cd part_alignment/rotation_check
+cd part_alignment
 pip install -r requirements.txt
+pip install -r requirements-device.txt   # 실제 카메라를 쓰는 PC만
 ```
+
+`python start.py`로 켜면 `requirements.txt`의 패키지는 스스로 설치한다.
 
 ## 설정 파일
 
@@ -44,9 +50,9 @@ pip install -r requirements.txt
 | `robot/intrinsics.json` | 카메라 내부값 | `robot`에서 `python 1_save_intrinsics.py` |
 | `robot/eye_in_hand.json` | 손목 카메라가 달린 위치 | `robot`에서 `python 0_handeye.py real` |
 | `robot/T_base_cam.json` | 촬영 자세에서 카메라의 위치 | `robot`에서 `python 1_save_home.py real` |
-| `robot/grip_fix.json` | 위치 보정값 | `code/pick_align.py stator real center`로 다시 잰 뒤 복사한다 |
+| `robot/grip_fix.json` | 위치 보정값 | `practice_code/pick_align.py stator real center`로 다시 잰 뒤 복사한다 |
 | `robot/offset.json` | `grip_fix.json`이 없을 때만 쓰는 위치 보정값 | 평균 위치 오차를 재서 직접 고친다 |
-| `main/pick_settings.json` | 집는 깊이, 손목 회전 범위 | 직접 고친다 |
+| `main/pick_settings.json` | 내려가는 거리, 손목 회전 범위, 턱 간격(3지 120°). 집는 깊이는 `tray_run.py`의 `GRIP_DEPTH`에 있다 | 직접 고친다 |
 
 ## 사용법
 
@@ -96,7 +102,7 @@ python tray_angle.py                  # 각도 계산 자체 점검
 
 손끝 높이와 JRT 파지 번호는 화면의 「설정」에서 정하고 `main/tray_place.json`에 저장된다. 기본값은 올덤용인 파지 6번이다(고정자 5번, 스텝모터 7번).
 
-이 화면은 실제 장비에서 `robot/grip_fix.json`으로 위치를 보정한다. 사진 좌표와 로봇 좌표가 약 7° 돌아가 있고 그리퍼 가운데가 손목 축에서 약 4 mm 치우쳐 있어, 자리마다 다른 양을 더한다. 화면의 좌표와 각도는 모두 사진 기준이다. **각도는 붙여 둔 각도기 용지처럼 사진 오른쪽이 0°다**(로봇 X+는 90°). 용지를 다르게 붙이면 `tray_angle.py`의 `SHOW_DEG`를 바꾼다. 카메라나 홈 자세가 바뀌면 `code/pick_align.py stator real center`로 다시 재서 이 파일을 바꾼다.
+이 화면은 실제 장비에서 `robot/grip_fix.json`으로 위치를 보정한다. 사진 좌표와 로봇 좌표가 약 7° 돌아가 있고 그리퍼 가운데가 손목 축에서 약 4 mm 치우쳐 있어, 자리마다 다른 양을 더한다. 화면의 좌표와 각도는 모두 사진 기준이다. **각도는 붙여 둔 각도기 용지처럼 사진 오른쪽이 0°다**(로봇 X+는 90°). 용지를 다르게 붙이면 `tray_angle.py`의 `SHOW_DEG`를 바꾼다. 카메라나 홈 자세가 바뀌면 `practice_code/pick_align.py stator real center`로 다시 재서 이 파일을 바꾼다.
 
 결과와 중간에 멈춘 이유는 `main/tray_angles.csv`, 단계별 시간은 `main/tray_times.csv`에 쌓인다. 등록한 특이점은 `main/parts/`, 놓는 위치는 `main/tray_place.json`에 저장된다.
 
@@ -120,7 +126,6 @@ python tray_angle.py                  # 각도 계산 자체 점검
 기록의 원본은 CSV다. 작업이 끝날 때마다, 그리고 「DB」 화면을 열 때 아직 넣지 않은 작업을 MariaDB에 넣는다. DB가 꺼져 있어도 로봇은 그대로 움직인다.
 
 ```
-python -m pip install pymysql
 cd main
 python align_db.py setup
 ```

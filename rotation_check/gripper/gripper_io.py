@@ -33,7 +33,7 @@ GRIP_WAIT_S = 2  # DO를 바꾼 뒤 다음 이동까지 기다리는 시간(s). 
 DO_OFF_HOLD_S = 0.6  # DO를 모두 끈 뒤 새 DO를 켜기 전에 쉬는 시간(s). 같은 DO를 껐다 바로 켜면(파지 3 → 대기 1의 DO 0) 그리퍼가 꺼진 것을 놓쳐 움직이지 않을 수 있다. JRT GUI 입력시간의 최댓값 500 ms보다 길게 둔다
 FAKE_CLOSE_S = 0.4  # 연습 그리퍼가 DO를 바꾼 뒤 다 닫히거나 열리는 데 걸린다고 가정한 시간(s). 강의용 가정이고 실제 그리퍼의 값이 아니다. GRIP_WAIT_S가 이보다 짧으면 연습 그리퍼가 경고한다
 JEGK_MOVE_S = 1.3  # JEGK가 끝에서 끝까지 여닫는 시간(s). 76 mm ÷ (75.8 mm/s × 출하 속도 80%) = 1.25 s를 올림 [계산: 사양값, 실측 전]
-GRIP_DEPTH_BY_CLASS: dict[str, float] = {}  # 물체 이름마다 다른 집는 깊이(mm). 예: {"상자": 15.0, "원통": 23.0}. 여기 없는 이름은 GRIP_DEPTH_MM(시연 앱은 pick_settings.json의 값)을 쓴다
+GRIP_DEPTH_BY_CLASS: dict[str, float] = {}  # 물체 이름마다 다른 집는 깊이(mm). 예: {"상자": 15.0, "원통": 23.0}. 여기 없는 이름은 GRIP_DEPTH_MM을 쓴다
 SOFT_CLASSES = {"doll"}  # 부드러운 물체 이름. 집기 전 검사에서 턱이 이 물체 자신을 누르며 내려가는 것은 막지 않는다. 옆 물건이나 사진 밖은 그대로 막는다. 딱딱한 물체는 넣지 않는다
 JAW_OPEN_DIAMETER_MM: float | None = 120  # 다 벌렸을 때 세 턱 안쪽 면에 닿는 원의 지름(mm). JRT 2D 도면 JEGK-4276-241001ASSY의 반지름 55.94. 턱에 부품을 덧붙였으면 단 상태에서 재서 바꾼다
 JAW_THICK_MM: float | None = 8.0  # 턱 두께(mm). 물체 가운데에서 바깥 방향. 같은 도면
