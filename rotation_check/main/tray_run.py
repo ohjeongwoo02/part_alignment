@@ -130,6 +130,16 @@ def load_limits(app, io):
     return dataclasses.replace(limits, home_joints_deg=joints, home_pose=io.Pose(x, y, z, (rx, ry, rz)), tool_rotation_deg=(180.0, 0.0, rz), workspace_mm=(xs, ys, (low, TRAVEL_Z_MM)))
 
 
+def run_options(body: dict, top: float) -> tuple[int, float]:
+    """화면에서 고른 (다시 맞출 횟수, 옮기는 속도 mm/s). top은 robot.json의 가장 빠른 속도. 범위 밖이면 로봇에 연결하기 전에 SystemExit."""
+    redo, speed = body.get("redo", 1), body.get("speed", min(60.0, top))
+    if isinstance(redo, bool) or not isinstance(redo, int) or not 0 <= redo <= REDO_MAX:
+        raise SystemExit(f"다시 맞추는 횟수는 0에서 {REDO_MAX} 사이로 고르세요. 로봇은 움직이지 않았습니다.")
+    if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not SPEED_MIN <= speed <= top:
+        raise SystemExit(f"로봇 속도는 {SPEED_MIN}에서 {top:g} mm/s 사이로 고르세요. 로봇은 움직이지 않았습니다.")
+    return redo, speed
+
+
 def _beep() -> None:
     """움직이기 전에 소리로 알린다. 윈도우에서만 난다."""
     try:
@@ -1232,12 +1242,7 @@ class Tray:
         center, told = body.get("center") is True, ""
         if center and (self.name not in CENTER_PARTS or not w["taught"]):
             raise SystemExit(f"중심 맞추기는 잡을 자세를 저장한 뒤 둥근 부품({', '.join(CENTER_PARTS)})으로만 합니다. 로봇은 움직이지 않았습니다.")
-        redo = body.get("redo", 1)  # 틀어지게 놓였을 때 다시 맞출 횟수. 화면에서 고른다
-        if isinstance(redo, bool) or not isinstance(redo, int) or not 0 <= redo <= REDO_MAX:
-            raise SystemExit(f"다시 맞추는 횟수는 0에서 {REDO_MAX} 사이로 고르세요. 로봇은 움직이지 않았습니다.")
-        speed, top = body.get("speed", min(60.0, w["limits"].speed_max_mm_s)), w["limits"].speed_max_mm_s  # 옮기는 속도(mm/s). 화면에서 고른다
-        if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not SPEED_MIN <= speed <= top:
-            raise SystemExit(f"로봇 속도는 {SPEED_MIN}에서 {top:g} mm/s 사이로 고르세요. 로봇은 움직이지 않았습니다.")
+        redo, speed = run_options(body, limits.speed_max_mm_s)
         limits = w["limits"] = dataclasses.replace(limits, speed_max_mm_s=float(speed))  # 홈으로 가기 전 올라가는 속도도 이 값을 쓴다
         near, turn = w["mp"].__dict__.setdefault("_first_speeds", (w["mp"].NEAR_MM_S, io.HOME_SPEED_DEG_S))  # 모듈은 한 번만 읽으므로 처음 값을 남겨 두고 거기서 줄인다
         w["mp"].TRAVEL_MM_S, w["mp"].NEAR_MM_S, io.HOME_SPEED_DEG_S = float(speed), min(near, speed * 2 / 3), turn * min(1.0, speed / 60.0)
