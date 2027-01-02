@@ -417,7 +417,7 @@ class Tray:
                 if abs(scene["table_z"] - FAKE_TABLE_Z) > TABLE_NEAR_MM:
                     raise SystemExit(f"사진에서 잰 작업대 높이가 {scene['table_z']:.0f} mm로 원래({FAKE_TABLE_Z:.0f} mm)와 다릅니다. 로봇이 잡을 자세에 있는지 확인하고 다시 찍으세요.")
             if not mine.any():
-                raise SystemExit("부품 놓는 영역 안에 부품이 없습니다. 그림의 노란 직사각형 안에 부품을 두고 다시 찍으세요.")
+                raise tray_angle.NoPart("부품 놓는 영역 안에 부품이 없습니다. 그림의 노란 직사각형 안에 부품을 두고 다시 찍으세요.")
             # 영역 밖의 것은 재지도 옮기지도 않지만, 그리퍼가 부딪히지 않는지 볼 때는 그대로 둔다
             scene |= {"area": area, "away": [q for q, ok in zip(scene["parts"], mine) if not ok], "parts": [q for q, ok in zip(scene["parts"], mine) if ok]}
             self.color, self.scene, self.picked, self.job, self.gone, self.after = color, scene, None, {}, set(), False
@@ -1193,10 +1193,11 @@ class Tray:
         self.running = "트레이를 다시 찍는 중"
         try:
             self._look_tray()
-        except SystemExit as e:
+        except tray_angle.NoPart:
             self.steps = old
-            if "부품을 찾지 못했습니다" in str(e) or "부품 놓는 영역 안에 부품이 없습니다" in str(e):
-                return False
+            return False
+        except SystemExit:
+            self.steps = old
             raise
         new, self.steps = self.steps, old
         for r in [q for q in before if q.get("other")]:  # 보관할 곳에 넣었다고 본 것이 제자리에 남아 있으면 놓친 것이다
@@ -1411,7 +1412,7 @@ class Tray:
                     if not auto:
                         continue
                     r = self.results[step["i"]]
-                    if (r.get("check") or {}).get("why", "").startswith("집지 못했습니다"):
+                    if (r.get("check") or {}).get("missed"):
                         failed.append((r["x_mm"], r["y_mm"]))
                         self.done["put"] -= 1
                     if t is None:
@@ -1618,14 +1619,14 @@ class Tray:
                 for r in placed:
                     if r.get("other"):  # 방향은 볼 필요가 없고, 집혀서 처음 자리에 없는지만 본다
                         stay = any(math.dist(q["mid"], (r["x_mm"], r["y_mm"])) < SAME_PART_MM for q in scene["parts"])
-                        r["check"] = {"deg": None, "why": "집지 못했습니다. 부품이 처음 자리에 그대로 있습니다" if stay else ""}
+                        r["check"] = {"deg": None, "why": "집지 못했습니다. 부품이 처음 자리에 그대로 있습니다" if stay else "", "missed": stay}
                         continue
                     x, y = self._slot_xy(w["place"], r["slot"] - 1)
                     m = min(found, key=lambda q: math.dist((q["x_mm"], q["y_mm"]), (x, y)))
                     dist = math.dist((m["x_mm"], m["y_mm"]), (x, y))
                     if dist > SAME_PART_MM:
                         stay = any(math.dist((q["x_mm"], q["y_mm"]), (r["x_mm"], r["y_mm"])) < SAME_PART_MM for q in found)
-                        r["check"] = {"deg": None, "why": "집지 못했습니다. 부품이 처음 자리에 그대로 있습니다" if stay else f"놓을 자리에서 {SAME_PART_MM:.0f} mm 안에 부품이 없습니다"}
+                        r["check"] = {"deg": None, "why": "집지 못했습니다. 부품이 처음 자리에 그대로 있습니다" if stay else f"놓을 자리에서 {SAME_PART_MM:.0f} mm 안에 부품이 없습니다", "missed": stay}
                     elif m["deg"] is None:
                         r["check"] = {"deg": None, "why": m["why"], "there": True}
                         self.seen = (scene, scene["parts"][next(n for n, q in enumerate(found) if q is m)], m)
@@ -1636,10 +1637,10 @@ class Tray:
                 self.after, self.slot_seen = True, None
         except (SystemExit, OSError, ValueError, cv2.error) as e:
             for r in placed:
-                gone = r.get("other") and str(e).startswith("부품을 찾지 못했습니다")  # 하나뿐이던 것을 사진 밖 보관할 곳으로 옮겼다
+                gone = r.get("other") and isinstance(e, tray_angle.NoPart)  # 하나뿐이던 것을 사진 밖 보관할 곳으로 옮겼다
                 r["check"] = {"deg": None, "why": "" if gone else str(e)}
         for r in placed:  # 대기 자세에서는 놓을 곳이 안 보일 수 있다. 집지 못한 것이 아니면 바로 위에서 못 잰 이유를 남긴다
-            if id(r) in first and r["check"]["deg"] is None and not r["check"]["why"].startswith("집지 못했습니다"):
+            if id(r) in first and r["check"]["deg"] is None and not r["check"].get("missed"):
                 r["check"] = first[id(r)]
 
     def _fix_path(self, w: dict, step: dict, to: int | None = None) -> dict | None:

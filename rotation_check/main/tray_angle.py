@@ -49,6 +49,10 @@ SLOPE_SEEN = 0.5  # 등록한 넓이의 이 비율은 보여야 한다
 
 # ---------- 사진에서 부품 찾기 ----------
 
+class NoPart(SystemExit):
+    """사진에 부품이 없다. 부르는 쪽은 문장이 아니라 이 종류로 구분한다."""
+
+
 def find_parts(depth: np.ndarray, k: dict, t: np.ndarray) -> dict:
     """사진 속 부품마다 높이 지도를 만든다. t는 카메라 → 베이스. 부품을 하나도 못 찾으면 SystemExit."""
     v, u = np.nonzero(np.isfinite(depth) & (depth >= NEAR_CAMERA_MM))
@@ -103,7 +107,7 @@ def find_parts(depth: np.ndarray, k: dict, t: np.ndarray) -> dict:
             part["seen"] = cv2.erode(cv2.morphologyEx(seen, cv2.MORPH_CLOSE, block), np.ones((3, 3), np.uint8)).astype(np.float32)
         parts.append(part)
     if not parts:
-        raise SystemExit("부품을 찾지 못했습니다. 부품이 사진 안에 있는지, 그리퍼에 가려지지 않았는지 보세요.")
+        raise NoPart("부품을 찾지 못했습니다. 부품이 사진 안에 있는지, 그리퍼에 가려지지 않았는지 보세요.")
     # 번호는 화면에 보이는 순서(윗줄 왼쪽부터)로 매긴다
     rows: list[list[dict]] = []
     for part in sorted(parts, key=lambda q: stats[q["id"], 1] + stats[q["id"], 3] / 2):
