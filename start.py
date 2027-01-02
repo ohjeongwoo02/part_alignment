@@ -5,6 +5,7 @@
 - 이 파일은 로봇을 움직이지 않는다. 끝내려면 이 창에서 Ctrl+C
 """
 
+import importlib.metadata
 import importlib.util
 import json
 import socket
@@ -18,7 +19,8 @@ from pathlib import Path
 
 ROOT, PORT = Path(__file__).resolve().parent, 8760
 LAB = (ROOT.parent / "team-robot-lab" / "code", ROOT.parent / "code")  # practice_code/pick_align.py가 찾는 자리와 같다
-NEEDS = {"cv2": "opencv-python", "numpy": "numpy", "PIL": "pillow"}
+NEEDS = ROOT / "requirements.txt"
+OPTIONAL = {"pymysql"}  # 없어도 정렬은 된다. 기록을 MariaDB에 넣을 때만 쓴다
 # 이름: (폴더, 파일, 실제 장비 포트, 연습 포트, 켜진 뒤 열 주소)
 APPS = {
     "align": ("정렬 앱", ROOT / "rotation_check" / "main", ["rotation_check_app.py", "--no-browser"], 8765, 8765, "tray.html"),
@@ -54,7 +56,7 @@ def start(name: str, real: bool) -> dict:
     if name == "grip" and not now["lab"]:
         return {"ok": False, "reason": f"파지 화면에는 수업 저장소가 필요합니다. {LAB[0].parent} 자리에 team-robot-lab 폴더를 두세요."}
     if real and importlib.util.find_spec("mecheye") is None:
-        return {"ok": False, "reason": "실제 카메라용 패키지가 없습니다. pip install mecheyeapi==2.6.0 을 실행하고 다시 여세요."}
+        return {"ok": False, "reason": "실제 카메라용 패키지가 없습니다. pip install -r requirements-device.txt 를 실행하고 다시 여세요."}
     for other in APPS.values():
         if port := next((p for p in other[3:5] if busy(p)), None):
             return {"ok": False, "reason": f"{port}번 주소를 다른 창에서 켠 「{other[0]}」이 쓰고 있습니다. 그 창에서 Ctrl+C로 끄고 다시 여세요."}
@@ -130,12 +132,34 @@ class Reply(BaseHTTPRequestHandler):
         pass
 
 
+def packages() -> tuple[list[str], list[str]]:
+    """requirements.txt와 견줘 (없는 패키지, 버전이 다른 패키지)."""
+    lost, other = [], []
+    for line in NEEDS.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        name, want = line.strip().split("==")
+        try:
+            if (now := importlib.metadata.version(name)) != want:
+                other.append(f"{name} {now}(목록은 {want})")
+        except importlib.metadata.PackageNotFoundError:
+            lost.append(name)
+    return lost, other
+
+
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
-    if lost := [pip for mod, pip in NEEDS.items() if importlib.util.find_spec(mod) is None]:
+    if sys.version_info < (3, 11):
+        raise SystemExit(f"Python 3.11 이상이 필요합니다. 지금은 {sys.version.split()[0]}입니다.")
+    lost, other = packages()
+    if lost:
         print(f"없는 패키지를 설치합니다: {', '.join(lost)}")
-        if subprocess.call([sys.executable, "-m", "pip", "install", *lost]):
-            raise SystemExit("설치하지 못했습니다. 인터넷 연결을 확인하고 다시 실행하세요.")
+        if subprocess.call([sys.executable, "-m", "pip", "install", "-r", str(NEEDS)]):
+            if set(lost) - OPTIONAL:
+                raise SystemExit("설치하지 못했습니다. 인터넷 연결을 확인하고 다시 실행하세요.")
+            print(f"{', '.join(lost)} 없이 켭니다. 기록은 CSV에만 남습니다.")
+    elif other:  # 쓰던 환경을 묻지 않고 바꾸지 않는다
+        print(f"목록과 버전이 다른 패키지가 있습니다: {', '.join(other)}. 맞추려면 python -m pip install -r requirements.txt")
     try:
         if busy(PORT):
             raise OSError

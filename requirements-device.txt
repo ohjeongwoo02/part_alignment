@@ -1,0 +1,2 @@
+# 실제 카메라(Mech-Eye)를 쓰는 PC에서만 설치한다: pip install -r requirements-device.txt
+mecheyeapi==2.6.0
