@@ -1,0 +1,6 @@
+# 모두에게 필요한 패키지. start.py가 이 목록으로 설치한다
+numpy==2.4.6
+opencv-python==5.1.0.95
+pillow==13.0.0
+# 기록을 MariaDB에 넣을 때 쓴다
+pymysql==1.2.4

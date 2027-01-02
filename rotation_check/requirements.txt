@@ -1,4 +1,0 @@
-numpy==2.4.6
-opencv-python==5.1.0.95
-# 실제 카메라(Mech-Eye)를 쓸 때만 필요
-mecheyeapi==2.6.0

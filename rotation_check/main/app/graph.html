@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>부품 방향 정렬 결과</title>
+<style>
+:root { --ink: #17212b; --ink-2: #4a5965; --line: #d6dde2; --blue: #245f92; --band: #e3eef7; --red: #c0302a; --ground: #eaeff3; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 16px/1.5 "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
+main { max-width: 1240px; margin: 0 auto; padding: 1.5rem; display: grid; gap: 1rem; }
+header { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; align-items: end; justify-content: space-between; }
+h1 { font-size: 1.5rem; margin: 0; } h2 { font-size: 1.1rem; margin: 0; } p { margin: 0; }
+.sub { color: var(--ink-2); font-size: 0.93rem; }
+.row { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; align-items: center; }
+.row div { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
+button { font: inherit; font-weight: 700; min-height: 2.75rem; padding: 0 1rem; border: 1.5px solid var(--blue); border-radius: 6px; background: #fff; color: var(--blue); cursor: pointer; }
+button[aria-pressed="true"], #save { background: var(--blue); color: #fff; }
+button:focus-visible, [tabindex]:focus-visible { outline: 3px solid #f0a33a; outline-offset: 2px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 1rem; }
+.card { background: #fff; border-radius: 8px; padding: 1rem 1.2rem; min-width: 0; }
+.tiles b { display: block; font-size: 2rem; line-height: 1.25; }
+.two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+svg { display: block; width: 100%; height: auto; margin-top: 0.6rem; } svg text { font-size: 13px; fill: var(--ink-2); } svg .v { fill: var(--ink); font-weight: 700; }
+.key { display: flex; flex-wrap: wrap; gap: 0.3rem 1.2rem; margin-top: 0.5rem; font-size: 0.93rem; } .key span { display: flex; align-items: center; gap: 0.4rem; } .key svg { width: 14px; height: 14px; margin: 0; }
+#tip { position: fixed; z-index: 9; pointer-events: none; background: var(--ink); color: #fff; padding: 0.5rem 0.7rem; border-radius: 6px; font-size: 0.9rem; white-space: pre-line; max-width: 20rem; }
+.wrap { overflow-x: auto; } table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 0.93rem; } th, td { text-align: left; padding: 0.45rem 0.6rem; border-bottom: 1px solid var(--line); white-space: nowrap; }
+summary { cursor: pointer; font-weight: 700; min-height: 2.75rem; display: flex; align-items: center; }
+#say { background: #f9e2df; color: #7f1d18; font-weight: 700; padding: 1rem; border-radius: 8px; }
+[hidden] { display: none !important; }
+@media (max-width: 860px) { .two { grid-template-columns: minmax(0, 1fr); } }
+@media print { body { background: #fff; } .row, #save, details { display: none; } .card { break-inside: avoid; border: 1px solid var(--line); } }
+</style>
+</head>
+<body>
+<main>
+  <header><div><h1>부품 방향 정렬 결과</h1><p id="made" class="sub"></p></div><button id="save" type="button" hidden>파일로 저장</button></header>
+  <p id="say" role="status" hidden></p>
+  <div id="all" hidden style="display:contents">
+    <div class="row"><div id="days"></div><div id="parts"></div></div>
+    <section class="tiles" id="tiles"></section>
+    <section class="card"><h2>각도 오차</h2><p class="sub" id="off-sub"></p><div id="off"></div>
+      <div class="key"><span><svg viewBox="0 0 14 14"><circle cx="7" cy="7" r="5" fill="#245f92"/></svg>양품</span><span><svg viewBox="0 0 14 14"><path d="M7 1 13 7 7 13 1 7Z" fill="#c0302a"/></svg>방향 불량</span><span id="tol-key"><svg viewBox="0 0 14 14"><rect width="14" height="14" fill="#e3eef7"/></svg>허용 범위</span></div></section>
+    <div class="two">
+      <section class="card"><h2>놓은 위치 오차</h2><p class="sub">놓을 자리의 가운데에서 벗어난 거리(mm)</p><div id="dist"></div></section>
+      <section class="card"><h2>단계별 평균 시간</h2><p class="sub">한 번 할 때 걸린 시간(초), 긴 것부터 8개. 부품 고르기와 상관없이 모든 작업의 값</p><div id="steps"></div></section>
+    </div>
+    <details class="card"><summary>표로 보기</summary><div class="wrap"><table><thead><tr><th>번호</th><th>시각</th><th>부품</th><th>처음 각도</th><th>놓은 각도</th><th>각도 오차</th><th>위치 오차</th><th>다시 맞춤</th><th>판정</th></tr></thead><tbody id="rows"></tbody></table></div></details>
+  </div>
+</main>
+<div id="tip" hidden></div>
+<script id="data" type="application/json">null</script>
+<script>
+const $ = (s) => document.querySelector(s), NS = "http://www.w3.org/2000/svg";
+const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null), fix = (v, d, unit = "") => (v === null || v === undefined ? "—" : v.toFixed(d) + unit);
+let data = JSON.parse($("#data").textContent), day = "", part = "";
+
+function el(tag, at = {}, text) { // 글은 언제나 textContent로 넣는다
+  const e = ["svg", "g", "line", "rect", "circle", "path", "text"].includes(tag) ? document.createElementNS(NS, tag) : document.createElement(tag);
+  for (const [k, v] of Object.entries(at)) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+const label = (r, i) => `${i + 1}번째  ${r.part}\n${r.time.slice(5, 16)}\n${fix(r.first, 1, "°")} → ${fix(r.last, 1, "°")}\n각도 오차 ${fix(r.off, 2, "°")}, 위치 오차 ${fix(r.dist, 1, " mm")}${r.redo ? `\n다시 맞춤 ${r.redo}번` : ""}`;
+function hover(e, text) {
+  const show = (x, y) => { const t = $("#tip"); t.textContent = text; t.hidden = false; t.style.left = `${Math.min(x + 14, innerWidth - t.offsetWidth - 8)}px`; t.style.top = `${Math.max(8, Math.min(y + 14, innerHeight - t.offsetHeight - 8))}px`; };
+  e.setAttribute("tabindex", "0"); e.setAttribute("role", "img"); e.setAttribute("aria-label", text);
+  e.addEventListener("pointermove", (p) => show(p.clientX, p.clientY)); e.addEventListener("focus", () => { const b = e.getBoundingClientRect(); show(b.right, b.top); });
+  for (const n of ["pointerleave", "blur"]) e.addEventListener(n, () => { $("#tip").hidden = true; });
+}
+const nice = (v) => [0.5, 1, 2, 5, 10, 20, 30, 50, 100, 200].find((s) => v / s <= 5) ?? 500;
+
+// 순서대로 찍은 점. 값이 없는 부품은 그 자리를 비운다
+function dots(box, rows, key, { both, tol, unit, w, h }) {
+  box.replaceChildren();
+  const have = rows.filter((r) => r[key] !== null);
+  if (!have.length) return box.append(el("p", { class: "sub" }, "아직 잰 값이 없습니다."));
+  const L = 52, R = 12, T = 14, B = 34, step = nice(Math.max(...have.map((r) => Math.abs(r[key])), tol ? tol * 1.25 : 0) * (both ? 2 : 1)), top = Math.ceil(Math.max(...have.map((r) => Math.abs(r[key])), tol ? tol * 1.05 : step) / step) * step, low = both ? -top : 0;
+  const x = (i) => L + ((i + 0.5) * (w - L - R)) / rows.length, y = (v) => T + ((top - v) * (h - T - B)) / (top - low), s = el("svg", { viewBox: `0 0 ${w} ${h}` });
+  if (tol) s.append(el("rect", { x: L, y: y(tol), width: w - L - R, height: y(-tol) - y(tol), fill: "#e3eef7" }));
+  for (let v = low; v <= top + 1e-9; v += step) s.append(el("line", { x1: L, x2: w - R, y1: y(v), y2: y(v), stroke: Math.abs(v) < 1e-9 ? "#6b7a86" : "#d6dde2" }), el("text", { x: L - 8, y: y(v) + 4, "text-anchor": "end" }, `${v > 0 && both ? "+" : ""}${+v.toFixed(1)}${unit}`));
+  const every = Math.ceil(rows.length / (w / 60));
+  rows.forEach((r, i) => {
+    if (i % every === 0) s.append(el("text", { x: x(i), y: h - 12, "text-anchor": "middle" }, i + 1));
+    if (r[key] === null) return;
+    const cx = x(i), cy = y(r[key]), g = el("g");
+    g.append(el("circle", { cx, cy, r: 14, fill: "transparent" }), r.ok || !both ? el("circle", { cx, cy, r: 5.5, fill: "#245f92", stroke: "#fff", "stroke-width": 2 }) : el("path", { d: `M${cx} ${cy - 8} ${cx + 8} ${cy} ${cx} ${cy + 8} ${cx - 8} ${cy}Z`, fill: "#c0302a", stroke: "#fff", "stroke-width": 2 }));
+    hover(g, label(r, i)); s.append(g);
+  });
+  box.append(s);
+}
+function bars(box, list, w) {
+  box.replaceChildren();
+  if (!list.length) return box.append(el("p", { class: "sub" }, "아직 단계 기록이 없습니다."));
+  const L = 236, R = 52, H = 32, s = el("svg", { viewBox: `0 0 ${w} ${list.length * H + 4}` });
+  list.forEach(([name, v, n], i) => {
+    const y = i * H + 4, len = Math.max(3, ((w - L - R) * v) / list[0][1]), g = el("g"), c = Math.min(4, len);
+    g.append(el("rect", { x: 0, y, width: w, height: H - 2, fill: "transparent" }), el("text", { x: L - 8, y: y + 19, "text-anchor": "end" }, name.length > 19 ? `${name.slice(0, 18)}…` : name), el("path", { d: `M${L} ${y + 5}h${len - c}a${c} ${c} 0 0 1 ${c} ${c}v${20 - 2 * c}a${c} ${c} 0 0 1 ${-c} ${c}h${c - len}Z`, fill: "#245f92" }), el("text", { x: L + len + 6, y: y + 19, class: "v" }, `${v.toFixed(1)}초`));
+    hover(g, `${name}\n평균 ${v.toFixed(1)}초 (${n}번)`); s.append(g);
+  });
+  box.append(s);
+}
+function draw() {
+  const inDay = (r) => !day || r.time.slice(0, 10) === day, rows = data.results.filter((r) => inDay(r) && (!part || r.part === part)), others = data.others.filter(inDay);
+  const seen = rows.filter((r) => r.off !== null), good = seen.filter((r) => r.ok), tols = [...new Set(seen.map((r) => r.tol))], tol = tols.length === 1 ? tols[0] : null;
+  $("#tiles").replaceChildren(...[["정렬한 부품", `${rows.length}개`], ["양품률", seen.length ? `${Math.round((100 * good.length) / seen.length)}%` : "—", `각도를 잰 ${seen.length}개 중 ${good.length}개`], ["평균 각도 오차", fix(mean(seen.map((r) => Math.abs(r.off))), 2, "°"), "방향을 뺀 크기"], ["평균 위치 오차", fix(mean(rows.filter((r) => r.dist !== null).map((r) => r.dist)), 1, " mm")], ["바구니로 뺀 것", `${others.length}개`, "부품 고르기와 상관없음"]].map(([k, v, sub]) => { const d = el("div", { class: "card" }); d.append(el("span", {}, k), el("b", {}, v)); if (sub) d.append(el("span", { class: "sub" }, sub)); return d; }));
+  $("#off-sub").textContent = `놓은 각도와 목표 각도의 차이. +는 반시계 방향, 가로는 정렬한 순서${tol ? `. 허용 범위 ±${tol}°` : ""}`;
+  $("#tol-key").hidden = !tol;
+  dots($("#off"), rows, "off", { both: true, tol, unit: "°", w: 1180, h: 340 }); dots($("#dist"), rows, "dist", { both: false, tol: 0, unit: "", w: 570, h: 300 });
+  const took = {};
+  for (const q of data.steps) if (inDay(q) && !/다시 맞추기|이어서|멈춤|기다/.test(q.name)) (took[q.name.replace(/^\d+번: /, "")] ??= []).push(q.s);
+  bars($("#steps"), Object.entries(took).map(([n, a]) => [n, mean(a), a.length]).filter((q) => q[1] >= 0.1).sort((a, b) => b[1] - a[1]).slice(0, 8), 570);
+  $("#rows").replaceChildren(...rows.map((r, i) => { const t = el("tr"); for (const v of [i + 1, r.time.slice(0, 16), r.part, fix(r.first, 1, "°"), fix(r.last, 1, "°"), fix(r.off, 2, "°"), fix(r.dist, 1, " mm"), r.redo || "—", r.ok ? "양품" : r.off === null ? "각도 못 잼" : "방향 불량"]) t.append(el("td", {}, v)); return t; }));
+  const chips = (box, list, now, set) => box.replaceChildren(...list.map(([v, t]) => { const b = el("button", { type: "button", "aria-pressed": v === now }, t); b.addEventListener("click", () => { set(v); draw(); }); return b; }));
+  const days = [...new Set(data.results.map((r) => r.time.slice(0, 10)))], names = [...new Set(data.results.map((r) => r.part))];
+  chips($("#days"), [["", "전체 기간"], ...days.slice(-5).map((d) => [d, `${+d.slice(5, 7)}월 ${+d.slice(8)}일`])], day, (v) => { day = v; });
+  chips($("#parts"), names.length > 1 ? [["", "모든 부품"], ...names.map((n) => [n, n])] : [], part, (v) => { part = v; });
+}
+$("#save").addEventListener("click", async () => { // 자료를 이 화면 안에 넣어 저장한다. 받은 사람은 DB도 앱도 없이 연다
+  const page = await (await fetch("graph.html")).text(), json = JSON.stringify(data).replace(/</g, "\\u003c");
+  const a = el("a", { href: URL.createObjectURL(new Blob([page.replace(/(<script id="data"[^>]*>)null/, (_, open) => open + json)], { type: "text/html" })), download: `정렬_결과_${data.made.slice(0, 10)}.html` });
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+});
+(async () => {
+  const saved = data !== null;
+  if (!saved) { try { data = await (await fetch("/api/db/graph")).json(); } catch { data = { ok: false, reason: "앱에 연결하지 못했습니다. 앱이 켜져 있는지 보세요." }; } }
+  if (!data.ok) { $("#say").hidden = false; $("#say").textContent = data.reason; return; }
+  $("#made").textContent = `MariaDB에서 ${data.made}에 뽑음`; $("#save").hidden = saved; $("#all").hidden = false;
+  const last = data.results.at(-1); day = last ? last.time.slice(0, 10) : "";
+  draw();
+})();
+</script>
+</body>
+</html>

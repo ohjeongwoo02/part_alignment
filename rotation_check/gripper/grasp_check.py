@@ -48,7 +48,7 @@ def checked_depth(depth, height_mm, jaw_length_mm: float | None, real: bool) -> 
     if depth is None:
         return None
     if not _is_num(depth) or depth <= 0:
-        raise SystemExit("GRIP_DEPTH_MM은 0보다 큰 숫자여야 합니다. gripper는 gripper_io.py, 시연 앱은 pick_settings.json에서 고칩니다. 물체별 값은 gripper_io.py의 GRIP_DEPTH_BY_CLASS에 있습니다.")
+        raise SystemExit("GRIP_DEPTH_MM은 0보다 큰 숫자여야 합니다. gripper_io.py에서 고칩니다. 물체별 값은 gripper_io.py의 GRIP_DEPTH_BY_CLASS에 있습니다.")
     if not _is_num(height_mm):
         raise SystemExit("base_target.json에 height_mm(물체 높이)가 없습니다. robot/2_to_base.py를 다시 실행하세요.")
     if depth > height_mm - FLOOR_CLEAR_MM:
